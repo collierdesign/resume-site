@@ -13,7 +13,7 @@ export function WorkCover({ item, src, onError }: {
     : undefined;
   return (
     <div className="relative overflow-hidden" style={{ aspectRatio: cropped
-      ? (ratio ? ratio * crop.width / crop.height : 16 / 9)
+      ? crop.aspectRatio ?? (ratio ? ratio * crop.width / crop.height : 16 / 9)
       : ratio }}>
       <img
         src={src}

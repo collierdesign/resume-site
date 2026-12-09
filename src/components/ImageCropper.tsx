@@ -5,11 +5,13 @@ import type { PdfCover } from "../types";
 /**
  * 专业图片裁剪预览窗口（视窗固定、图片移动缩放方案）。
  * - 拖动图片平移，滚轮/滑杆缩放
- * - 比例锁定：自由 / 1:1 / 4:3 / 3:2 / 16:9
+ * - 原图比例、常用比例和自定义宽高比
  * - 三分线网格、暗角遮罩、实时结果预览、输出尺寸提示
  */
 const RATIOS: { label: string; value: number | null }[] = [
-  { label: "自由", value: null },
+  { label: "原比例", value: null },
+  { label: "2:3", value: 2 / 3 },
+  { label: "3:4", value: 3 / 4 },
   { label: "1:1", value: 1 },
   { label: "4:3", value: 4 / 3 },
   { label: "3:2", value: 3 / 2 },
@@ -21,16 +23,24 @@ const MAX_OUT_W = 1600;
 type Pt = { x: number; y: number };
 
 export type CropJob =
-  | { file: File; workCover: boolean; onConfirm: (file: File) => void }
+  | { file: File; onConfirm: (file: File) => void }
   | { pageUrl: string; initial?: PdfCover; onSelect: (crop: PdfCover) => void };
 
 export function ImageCropper(props: CropJob & { onCancel: () => void }) {
   const { onCancel } = props;
-  const locked = "pageUrl" in props || props.workCover;
   const source = "pageUrl" in props ? props.pageUrl : props.file;
   const initial = "pageUrl" in props ? props.initial : undefined;
   const [img, setImg] = useState<HTMLImageElement | null>(null);
-  const [ratio, setRatio] = useState<number | null>(locked ? 16 / 9 : 4 / 3);
+  // undefined 表示还原已保存的选区，null 表示完整原图比例。
+  const [ratio, setRatio] = useState<number | null | undefined>(
+    initial ? undefined : "pageUrl" in props ? null : 4 / 3
+  );
+  const [customWidth, setCustomWidth] = useState("");
+  const [customHeight, setCustomHeight] = useState("");
+  const customRatio = Number(customWidth) / Number(customHeight);
+  const validRatio = Number(customWidth) > 0 && Number(customHeight) > 0 &&
+    !!img && customRatio >= 1 / img.height && customRatio <= img.width;
+  const pendingRatio = !!(customWidth || customHeight) && (!validRatio || customRatio !== ratio);
   const [loadError, setLoadError] = useState(false);
   const [stage, setStage] = useState({ width: 480, height: 360 });
   const [scale, setScale] = useState(1);
@@ -70,7 +80,10 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
 
   /* 裁剪框尺寸（按舞台内最大适配） */
   const crop = useMemo(() => {
-    const r = ratio ?? (img ? img.width / img.height : 4 / 3);
+    const original = img ? img.width / img.height : 4 / 3;
+    const r = ratio === undefined && initial
+      ? original * initial.width / initial.height
+      : ratio ?? original;
     let w = stage.width * 0.88;
     let h = w / r;
     if (h > stage.height * 0.88) {
@@ -78,7 +91,7 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
       w = h * r;
     }
     return { w, h, r };
-  }, [ratio, img, stage]);
+  }, [ratio, img, stage, initial]);
 
   /* 最小缩放：保证图片 cover 裁剪框 */
   const minScale = useMemo(() => {
@@ -89,7 +102,7 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
   /* 初始/比例变化时重置缩放居中 */
   useEffect(() => {
     if (!img) return;
-    if (initial && initial.url === source) {
+    if (ratio === undefined && initial && initial.url === source) {
       const s = crop.w / (initial.width * img.width);
       setScale(s);
       setOffset({
@@ -100,7 +113,7 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
     }
     setScale(minScale);
     setOffset({ x: 0, y: 0 });
-  }, [img, minScale, crop.w, crop.h, initial, source]);
+  }, [img, minScale, crop.w, crop.h, initial, source, ratio]);
 
   const clampOffset = useCallback(
     (o: Pt, s: number): Pt => {
@@ -164,13 +177,13 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
       const sy = (img.height - srcH) / 2 - offset.y / scale;
       if ("pageUrl" in props) {
         props.onSelect({
-          url: props.pageUrl, x: sx / img.width, y: sy / img.height,
+          url: props.pageUrl, aspectRatio: crop.r, x: sx / img.width, y: sy / img.height,
           width: srcW / img.width, height: srcH / img.height,
         });
         return;
       }
-      const outWidth = Math.min(MAX_OUT_W, locked ? Math.max(16, Math.round(srcW / 16) * 16) : Math.round(srcW));
-      const outHeight = Math.round(outWidth / crop.r);
+      const outWidth = Math.max(1, Math.min(MAX_OUT_W, Math.round(srcW)));
+      const outHeight = Math.max(1, Math.round(outWidth / crop.r));
 
       const canvas = document.createElement("canvas");
       canvas.width = outWidth;
@@ -197,8 +210,8 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
   useEffect(() => {
     if (!img || !previewRef.current) return;
     const cv = previewRef.current;
-    const pw = 150;
-    const ph = Math.round(pw / crop.r);
+    const pw = Math.max(1, Math.round(Math.min(150, 180 * crop.r)));
+    const ph = Math.max(1, Math.round(Math.min(180, 150 / crop.r)));
     cv.width = pw;
     cv.height = ph;
     const ctx = cv.getContext("2d")!;
@@ -292,10 +305,14 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
                 比例 / Ratio
               </p>
               <div className="flex flex-wrap gap-1.5">
-                {locked ? <span className="text-xs">16:9 · 拖动图片调整位置</span> : RATIOS.map((r) => (
+                {RATIOS.map((r) => (
                   <button
                     key={r.label}
-                    onClick={() => setRatio(r.value)}
+                    onClick={() => {
+                      setRatio(r.value);
+                      setCustomWidth("");
+                      setCustomHeight("");
+                    }}
                     className={`border px-2.5 py-1 text-[11px] transition ${
                       ratio === r.value
                         ? "border-white bg-white text-black"
@@ -306,6 +323,23 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
                   </button>
                 ))}
               </div>
+              {"pageUrl" in props && (
+                <div className="mt-3 text-xs text-white/70">
+                  <p>自定义宽高比</p>
+                  <div className="mt-2 flex items-center gap-1.5">
+                    <input type="number" min="0" step="any" placeholder="宽" aria-label="比例宽度"
+                      className="min-w-0 flex-1 border border-white/20 bg-transparent p-1.5"
+                      value={customWidth} onChange={(e) => setCustomWidth(e.target.value)} />
+                    <span>:</span>
+                    <input type="number" min="0" step="any" placeholder="高" aria-label="比例高度"
+                      className="min-w-0 flex-1 border border-white/20 bg-transparent p-1.5"
+                      value={customHeight} onChange={(e) => setCustomHeight(e.target.value)} />
+                    <button type="button" disabled={!validRatio} onClick={() => setRatio(customRatio)}
+                      className="border border-white/30 p-1.5 disabled:opacity-40">应用</button>
+                  </div>
+                  <p className="mt-2">{pendingRatio ? "输入有效宽高后点「应用」" : "拖动图片调整位置"}</p>
+                </div>
+              )}
             </div>
 
             <div>
@@ -358,7 +392,7 @@ export function ImageCropper(props: CropJob & { onCancel: () => void }) {
               </button>
               <button
                 onClick={confirm}
-                disabled={!img || busy}
+                disabled={!img || busy || pendingRatio}
                 className="flex flex-1 items-center justify-center gap-1.5 bg-white px-3 py-2.5 text-[11px] uppercase tracking-[0.2em] text-black hover:bg-white/90 disabled:opacity-60"
               >
                 <Check size={13} /> {busy ? "导出…" : "使用裁剪"}

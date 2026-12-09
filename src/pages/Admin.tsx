@@ -304,14 +304,14 @@ export default function Admin() {
   };
 
   /** 打开裁剪窗口（选择图片 → 裁剪 → 上传） */
-  const openCropper = (file: File, apply: (f: File) => void, workCover = false) => {
+  const openCropper = (file: File, apply: (f: File) => void) => {
     if (file.size > MAX_IMAGE_BYTES) {
       alert(
         `图片 ${(file.size / 1024 / 1024).toFixed(1)}MB 超过 3MB 上限，请压缩后再上传。`
       );
       return;
     }
-    setCropJob({ file, workCover, onConfirm: (cropped) => {
+    setCropJob({ file, onConfirm: (cropped) => {
       apply(cropped);
       setCropJob(null);
     } });
@@ -319,6 +319,19 @@ export default function Admin() {
 
   const uploadWorkCover = (index: number, file: File) =>
     startUpload(`cover-${index}`, file, (url) => updateWork(index, "cover", url));
+
+  function editWorkCover(index: number, url: string) {
+    const work = draft.works.items[index];
+    const fromPdf = work.pdfPages?.some((page) => page.url === url);
+    setCropJob({
+      pageUrl: url,
+      initial: work.pdfCover?.url === url ? work.pdfCover : undefined,
+      onSelect: (pdfCover) => {
+        patchWork(index, { cover: fromPdf ? "" : url, pdfCover });
+        setCropJob(null);
+      },
+    });
+  }
 
   /** 上传进度条（内联小组件） */
   const progressBar = (key: string) => {
@@ -817,7 +830,7 @@ export default function Admin() {
           {tab === "works" && (
             <Card title={`作品库 · 当前 ${draft.works.items.length} 件`} icon={ImageIcon}>
               <p className="text-xs text-white/50 -mt-2">
-                拖动左侧把手调整首页顺序。展开作品可编辑内容、上传封面，或从 PDF 长图中选择一页裁剪为 16:9 封面。
+                拖动左侧把手调整首页顺序。上传图片默认保留原比例，也可以裁剪图片或 PDF 页面来自定义封面宽高比。
               </p>
 
               <div className="space-y-4">
@@ -1000,7 +1013,7 @@ export default function Admin() {
                             value={w.cover || ""}
                             onChange={(v) => updateWork(i, "cover", v)}
                             disabled={coverBusy}
-                            placeholder={w.pdfCover ? "已用 PDF 裁剪封面，可粘贴图片地址替换" : "图片地址，或拖入图片"}
+                            placeholder={w.pdfCover ? "已裁剪封面，可粘贴图片地址替换" : "图片地址，或拖入图片"}
                           />
                           <label className="flex items-center gap-1 px-3 py-2 border border-white/20 text-[10px] uppercase tracking-[0.2em] cursor-pointer hover:bg-white/5 shrink-0">
                             <Upload size={12} /> 上传原图
@@ -1024,6 +1037,16 @@ export default function Admin() {
                             <div className="relative w-56 max-w-full overflow-hidden bg-black/30">
                               <WorkCover item={w} src={cover} />
                             </div>
+                            <button type="button" disabled={coverBusy || pdfBusy}
+                              className="border border-white/20 px-3 py-2 text-xs hover:bg-white/10 disabled:opacity-50"
+                              onClick={() => editWorkCover(i, cover)}>
+                              {w.pdfCover ? "重新裁剪" : "裁剪封面"}
+                            </button>
+                            {w.pdfCover && w.cover && (
+                              <button type="button" disabled={coverBusy}
+                                className="py-2 text-xs text-white/70 hover:text-white"
+                                onClick={() => patchWork(i, { pdfCover: null })}>恢复原图</button>
+                            )}
                             {(w.cover || w.pdfCover) && (
                               <button type="button" disabled={coverBusy} className="py-2 text-xs text-white/70 hover:text-white"
                                 onClick={() => updateWork(i, "cover", "")}>恢复自动封面</button>
@@ -1196,14 +1219,7 @@ export default function Admin() {
                                     <button type="button" key={page.url} disabled={pdfBusy || coverBusy}
                                       aria-label={`裁剪第 ${pageIndex + 1} 页为封面`}
                                       className={`border p-1 text-xs disabled:opacity-50 ${selected ? "border-white" : "border-white/15 hover:border-white/60"}`}
-                                      onClick={() => setCropJob({
-                                        pageUrl: page.url,
-                                        initial: selected ? w.pdfCover! : undefined,
-                                        onSelect: (pdfCover) => {
-                                          patchWork(i, { cover: "", pdfCover });
-                                          setCropJob(null);
-                                        },
-                                      })}>
+                                      onClick={() => editWorkCover(i, page.url)}>
                                       <img loading="lazy" src={page.url} alt="" className="h-28 w-full object-contain" />
                                       <span className="block py-2">第 {pageIndex + 1} 页{selected && " · 封面"}</span>
                                     </button>
@@ -1566,16 +1582,18 @@ export default function Admin() {
   }
 
   function patchWork(idx: number, patch: Partial<WorkItem>) {
-    if (("pdf" in patch || "cover" in patch) && !("pdfCover" in patch)) {
-      patch = { ...patch, pdfCover: null };
-    }
     setDraft((current) => ({
       ...current,
       works: {
         ...current.works,
-        items: current.works.items.map((work, index) =>
-          index === idx ? { ...work, ...patch } : work
-        ),
+        items: current.works.items.map((work, index) => {
+          if (index !== idx) return work;
+          const next = { ...work, ...patch };
+          if (!("pdfCover" in patch) && ("cover" in patch || ("pdf" in patch && !work.cover))) {
+            next.pdfCover = null;
+          }
+          return next;
+        }),
       },
     }));
   }

@@ -45,6 +45,8 @@ export interface WorkPdfFile {
 /** 裁剪区域相对于原始页面的坐标，均为 0 到 1 的比例。 */
 export interface PdfCover {
   url: string;
+  /** 裁剪后的宽高比，旧版 PDF 封面可由页面尺寸推算。 */
+  aspectRatio?: number;
   x: number;
   y: number;
   width: number;
