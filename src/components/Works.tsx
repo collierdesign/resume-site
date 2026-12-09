@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence, useDragControls } from "framer-motion";
 import { ArrowUpRight, Download } from "lucide-react";
 import { SectionHead } from "./SectionHead";
 import { useConfig } from "../lib/useConfig";
+
+const WorkPdf = lazy(() => import("./WorkPdf"));
 
 type WorkItem = {
   title: string;
@@ -158,6 +160,10 @@ function WorkCard({
      用 rAF + getBoundingClientRect 直接判定，滚动再快（含锚点跳转）也不会漏判 —— 之前
      IntersectionObserver 窄带方案在快速滚动时会漏掉第一个作品的弹出/收起 */
   const coverRef = useRef<HTMLDivElement>(null);
+  const [failedCovers, setFailedCovers] = useState<string[]>([]);
+  const cover = [item.cover, ...(item.gallery || [])].find(
+    (src) => src && !failedCovers.includes(src)
+  );
   const [veilUp, setVeilUp] = useState(false);
   useEffect(() => {
     const el = coverRef.current;
@@ -200,13 +206,19 @@ function WorkCard({
         className="relative w-full overflow-hidden border border-[color:var(--line)]"
       >
         {/* 封面：按后台裁剪的原始比例完整显示（所见即所得，不再二次裁切） */}
-        {item.cover ? (
+        {cover ? (
           <img
-            src={item.cover}
+            key={cover}
+            src={cover}
             alt={item.title}
             loading="lazy"
+            onError={() => setFailedCovers((failed) => [...failed, cover])}
             className="block w-full grayscale-[18%] transition-[filter] duration-[1400ms] ease-silk group-hover:grayscale-0"
           />
+        ) : item.pdf ? (
+          <Suspense fallback={<div className="aspect-video bg-[color:var(--bg)]" />}>
+            <WorkPdf key={item.pdf} url={item.pdf} title={item.title} cover />
+          </Suspense>
         ) : (
           <div className="relative aspect-video w-full">
             <div
@@ -487,17 +499,14 @@ function WorkModal({
                   href={item.pdf}
                   target="_blank"
                   rel="noreferrer"
-                  download
                   className="eyebrow flex items-center gap-2 text-[10px] text-[color:var(--accent)]"
                 >
-                  <Download size={12} /> Download
+                  <Download size={12} /> 打开原文件
                 </a>
               </div>
-              <iframe
-                src={item.pdf}
-                title={`${item.title} PDF`}
-                className="h-[60vh] w-full bg-white md:h-[68vh]"
-              />
+              <Suspense fallback={<p role="status" className="p-6">正在加载 PDF…</p>}>
+                <WorkPdf key={item.pdf} url={item.pdf} title={item.title} />
+              </Suspense>
             </div>
           )}
 

@@ -3,10 +3,10 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { Nav } from "./components/Nav";
 import { ConfigProvider, useConfig } from "./lib/useConfig";
 import Home from "./pages/Home";
-import Resume from "./pages/Resume";
 import { CursorAura } from "./components/CursorAura";
 
 const Admin = lazy(() => import("./pages/Admin"));
+const Resume = lazy(() => import("./pages/Resume"));
 
 /** 把可配置的站点标题同步到浏览器标签页（document.title） */
 function TitleSync() {
@@ -37,7 +37,9 @@ export default function App() {
             element={
               <>
                 <Nav />
-                <Resume />
+                <Suspense fallback={<p role="status" className="p-6">正在加载简历…</p>}>
+                  <Resume />
+                </Suspense>
               </>
             }
           />

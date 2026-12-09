@@ -1,12 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut, Home } from "lucide-react";
 import { Link } from "react-router-dom";
-import * as pdfjs from "pdfjs-dist";
-// @ts-ignore
-import workerSrc from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import { getDocument } from "../lib/pdf";
 import { useConfig } from "../lib/useConfig";
-
-pdfjs.GlobalWorkerOptions.workerSrc = workerSrc;
 
 export default function Resume() {
   const cfg = useConfig();
@@ -28,7 +24,7 @@ export default function Resume() {
     const render = async () => {
       try {
         setLoading(true);
-        const loadingTask = pdfjs.getDocument(cfg.pdf.url);
+        const loadingTask = getDocument(cfg.pdf.url);
         const pdf = await loadingTask.promise;
         if (cancelled) return;
 
