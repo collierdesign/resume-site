@@ -1,7 +1,6 @@
 /**
  * 管理员认证 —— CloudBase Auth 用户名密码登录。
  * - 账号（siteadmin）已在控制台预创建；访客只读，登录后直连数据库写入。
- * - "已登录" = 当前会话为非匿名登录（auth.currentUser && !isAnonymous）。
  */
 import { tcbApp, ensureTcbAuth } from "./cloudbase";
 
@@ -11,12 +10,6 @@ type FnResult = { ok: boolean; error?: string };
 
 function auth() {
   return (tcbApp() as any).auth({ persistence: "local" });
-}
-
-/** 当前是否已登录管理员（非匿名会话） */
-export function isAuthed(): boolean {
-  const u = auth().currentUser;
-  return !!u && !u.isAnonymous;
 }
 
 /**
@@ -30,10 +23,16 @@ export async function login(
   if (!username || !password) {
     return { ok: false, error: "请填写用户名与密码" };
   }
+  if (username.trim() !== ADMIN_USER) {
+    return { ok: false, error: "用户名或密码错误" };
+  }
   try {
     // 先登出，清掉可能的匿名会话，避免 "已登录" 错误
-    await auth().signOut().catch(() => {});
-    await auth().signInWithPassword({ username, password });
+    if (auth().currentUser) await auth().signOut();
+    const result = await auth().signInWithPassword({ username: ADMIN_USER, password });
+    if (result?.error || !result?.data?.session) {
+      return { ok: false, error: "用户名或密码错误" };
+    }
     // 关键：V2 SDK 凭据错误时可能不抛异常（仅 console warning），
     // 必须验证当前会话是否真的是非匿名管理员，否则会被静默放行。
     const u = auth().currentUser;

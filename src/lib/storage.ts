@@ -9,6 +9,7 @@ import { tcbApp, ensureTcbAuth, TCB_ENV } from "./cloudbase";
 const BUCKET_HOST = "https://6c65-lenhe1026-4gpfachbe3c7625b-1258454420.tcb.qcloud.la";
 
 export const MAX_IMAGE_BYTES = 3 * 1024 * 1024; // 3MB
+export const MAX_PDF_MB = 50;
 
 export type ProgressFn = (percent: number) => void;
 
@@ -22,6 +23,14 @@ export async function uploadImage(
   if (size > MAX_IMAGE_BYTES) {
     throw new Error(`图片 ${(size / 1024 / 1024).toFixed(1)}MB 超过 3MB 上限`);
   }
+  return uploadToStorage(file, filename, onProgress);
+}
+
+async function uploadToStorage(
+  file: Blob,
+  filename: string,
+  onProgress?: ProgressFn
+): Promise<string> {
   await ensureTcbAuth();
 
   const app: any = tcbApp();
@@ -44,15 +53,18 @@ export async function uploadImage(
   return `${BUCKET_HOST}/${cloudPath}`;
 }
 
-/** 上传 PDF 等附件（同桶同规则），返回稳定 URL。 */
-export async function uploadFile(
+/** 上传 PDF 附件，返回公开稳定 URL。 */
+export async function uploadPdf(
   file: File,
   onProgress?: ProgressFn
 ): Promise<string> {
-  if (file.size > 10 * 1024 * 1024) {
-    throw new Error(`文件 ${(file.size / 1024 / 1024).toFixed(1)}MB 超过 10MB 上限`);
+  if (file.size > MAX_PDF_MB * 1024 * 1024) {
+    throw new Error(`文件 ${(file.size / 1024 / 1024).toFixed(1)} MB，超过 ${MAX_PDF_MB} MB 上限`);
   }
-  return uploadImage(file, file.name, onProgress);
+  if (await file.slice(0, 5).text() !== "%PDF-") {
+    throw new Error("请选择有效的 PDF 文件");
+  }
+  return uploadToStorage(file, file.name, onProgress);
 }
 
 /** 从 dataURL（旧数据迁移用）生成 Blob */

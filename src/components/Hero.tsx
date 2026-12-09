@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef } from "react";
 import { motion, useMotionValue, useScroll, useSpring, useTransform } from "framer-motion";
 import { useConfig } from "../lib/useConfig";
 
-const W = { "--w-from": 400, "--w-to": 700 } as React.CSSProperties;
-
 function splitUnits(name: string) {
   const units: string[] = [];
   for (const token of name.split(/(\s+)/)) {
@@ -125,7 +123,6 @@ export function Hero() {
               <p
                 data-cursor-lens
                 className="w-anim display max-w-[13em] text-[clamp(1.9rem,4vw,4.1rem)] leading-[1.28] tracking-[-0.03em] text-[color:var(--fg)]"
-                style={W}
               >
                 {cfg.hero.statement}
               </p>
@@ -157,7 +154,6 @@ export function Hero() {
                     animate={{ opacity: 1, y: 0 }}
                     transition={{ delay: 0.52 + index * 0.055, duration: 1.05, ease: [0.22, 1, 0.36, 1] }}
                     className="w-anim inline-block"
-                    style={W}
                   >
                     {unit}
                   </motion.span>

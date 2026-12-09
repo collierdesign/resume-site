@@ -22,7 +22,6 @@ import {
 import {
   login,
   logout,
-  isAuthed,
   changePassword,
   cloudSaveConfig,
   ADMIN_USER,
@@ -31,7 +30,7 @@ import { useConfig, useConfigActions } from "../lib/useConfig";
 import { defaultConfig } from "../data/config";
 import type { SiteConfig, WorkItem } from "../types";
 import { ImageCropper } from "../components/ImageCropper";
-import { uploadImage, uploadFile, MAX_IMAGE_BYTES } from "../lib/storage";
+import { uploadImage, uploadPdf, MAX_IMAGE_BYTES, MAX_PDF_MB } from "../lib/storage";
 
 const THEMES = [
   { id: "light", label: "純白", preview: "#ffffff" },
@@ -84,7 +83,7 @@ export default function Admin() {
   const nav = useNavigate();
   const cfg = useConfig();
   const { setConfig } = useConfigActions();
-  const [authed, setAuthed] = useState(isAuthed());
+  const [authed, setAuthed] = useState(false);
   const [tab, setTab] = useState<"profile" | "skills" | "theme" | "works" | "pdf" | "system">(
     "profile"
   );
@@ -94,6 +93,8 @@ export default function Admin() {
   const [saveErr, setSaveErr] = useState("");
   /** 上传进度：key → 0-100 */
   const [uploading, setUploading] = useState<Record<string, number>>({});
+  const [pdfErrors, setPdfErrors] = useState<Record<string, string>>({});
+  const hasUploads = Object.keys(uploading).length > 0;
   /* 作品库逐项折叠：默认全部折叠，避免几十个作品堆在一起要一直滚。点标题/行展开才有 body */
   const [openWorks, setOpenWorks] = useState<Record<number, boolean>>({});
   /* 作品整行拖拽排序：ref 存拖动源（dragover 期间读不到 dataTransfer 数据），state 只管高亮 */
@@ -110,10 +111,37 @@ export default function Admin() {
     setDraft(cfg);
   }, [cfg]);
 
-  // ───────── 未登录：要么首次设置密码，要么输入密码 ─────────
   if (!authed) {
     return <AuthGate onAuthed={() => setAuthed(true)} />;
   }
+
+  const handlePdf = async (key: string, file: File, apply: (url: string) => void) => {
+    setPdfErrors((errors) => ({ ...errors, [key]: "" }));
+    setUploading((progress) => ({ ...progress, [key]: 0 }));
+    try {
+      apply(await uploadPdf(file, (percent) =>
+        setUploading((progress) => ({ ...progress, [key]: percent }))
+      ));
+    } catch (error) {
+      setPdfErrors((errors) => ({
+        ...errors,
+        [key]: error instanceof Error ? error.message : "PDF 上传失败，请重试",
+      }));
+    } finally {
+      setUploading((progress) => {
+        const next = { ...progress };
+        delete next[key];
+        return next;
+      });
+    }
+  };
+
+  const pdfStatus = (key: string) => (
+    <>
+      {progressBar(key)}
+      {pdfErrors[key] && <p role="alert" className="mt-2 text-xs text-rose-400">{pdfErrors[key]}</p>}
+    </>
+  );
 
   const update = (path: string, value: any) => {
     setDraft((d) => {
@@ -331,13 +359,14 @@ export default function Admin() {
           <div className="mt-8 pt-8 border-t border-white/10 space-y-2">
             <button
               onClick={save}
-              disabled={saving}
+              disabled={saving || hasUploads}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-white text-black text-xs uppercase tracking-[0.2em] hover:bg-white/90 transition disabled:opacity-60"
             >
               <Save size={14} /> {saving ? "保存中… Saving…" : "保存更改 · Save Changes"}
             </button>
             <button
               onClick={reset}
+              disabled={saving || hasUploads}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-transparent text-white/60 text-xs uppercase tracking-[0.2em] hover:bg-white/5 transition"
             >
               <RefreshCw size={14} /> 重置示例 · Reset to demo
@@ -795,7 +824,7 @@ export default function Admin() {
                     >
                       {/* 拖拽把手（唯一能发起拖拽的位置） */}
                       <span
-                        draggable
+                        draggable={!hasUploads}
                         title="按住上下拖动调整顺序"
                         className="flex w-9 shrink-0 cursor-grab items-center justify-center border-r border-white/10 text-white/30 transition hover:bg-white/5 hover:text-white/70 active:cursor-grabbing"
                       >
@@ -847,6 +876,7 @@ export default function Admin() {
                       </button>
                       <button
                         type="button"
+                        disabled={hasUploads}
                         onClick={() =>
                           update(
                             "works.items",
@@ -1027,37 +1057,22 @@ export default function Admin() {
                           placeholder="/works/青山计划.pdf 或 https://..."
                         />
                         <label className="flex items-center gap-1 px-3 py-2 border border-white/20 text-[10px] uppercase tracking-[0.2em] cursor-pointer hover:bg-white/5 shrink-0">
-                          <Upload size={12} /> 上传 PDF
+                          <Upload size={12} /> 上传 PDF（≤{MAX_PDF_MB} MB）
                           <input
                             type="file"
-                            accept="application/pdf"
+                            accept=".pdf,application/pdf"
+                            disabled={`pdf-${i}` in uploading}
                             className="hidden"
                             onChange={(e) => {
                               const f = e.target.files?.[0];
                               if (!f) return;
                               e.target.value = "";
-                              (async () => {
-                                try {
-                                  setUploading((m) => ({ ...m, [`pdf-${i}`]: 0 }));
-                                  const url = await uploadFile(f, (p) =>
-                                    setUploading((m) => ({ ...m, [`pdf-${i}`]: p }))
-                                  );
-                                  updateWork(i, "pdf", url);
-                                } catch (err: any) {
-                                  alert(err?.message || "上传失败");
-                                } finally {
-                                  setUploading((m) => {
-                                    const n = { ...m };
-                                    delete n[`pdf-${i}`];
-                                    return n;
-                                  });
-                                }
-                              })();
+                              void handlePdf(`pdf-${i}`, f, (url) => updateWork(i, "pdf", url));
                             }}
                           />
                         </label>
                       </div>
-                      {progressBar(`pdf-${i}`)}
+                      {pdfStatus(`pdf-${i}`)}
                       {w.pdf && (
                         <div className="mt-2 border border-white/10 bg-black/30">
                           <div className="flex items-center justify-between px-3 py-2 border-b border-white/10">
@@ -1280,36 +1295,21 @@ export default function Admin() {
 
                 <div className="pt-4 border-t border-white/10">
                   <label className="inline-flex items-center gap-2 px-4 py-2 bg-white text-black text-xs uppercase tracking-[0.2em] hover:bg-white/90 cursor-pointer">
-                    <Upload size={14} /> 从本机上传 PDF · Upload（≤10MB，存云存储）
+                    <Upload size={14} /> 从本机上传 PDF · Upload（≤{MAX_PDF_MB} MB，存云存储）
                     <input
                       type="file"
-                      accept="application/pdf"
+                      accept=".pdf,application/pdf"
+                      disabled={"pdf-resume" in uploading}
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];
                         if (!f) return;
                         e.target.value = "";
-                        (async () => {
-                          try {
-                            setUploading((m) => ({ ...m, ["pdf-resume"]: 0 }));
-                            const url = await uploadFile(f, (p) =>
-                              setUploading((m) => ({ ...m, ["pdf-resume"]: p }))
-                            );
-                            update("pdf.url", url);
-                          } catch (err: any) {
-                            alert(err?.message || "上传失败");
-                          } finally {
-                            setUploading((m) => {
-                              const n = { ...m };
-                              delete n["pdf-resume"];
-                              return n;
-                            });
-                          }
-                        })();
+                        void handlePdf("pdf-resume", f, (url) => update("pdf.url", url));
                       }}
                     />
                   </label>
-                  {progressBar("pdf-resume")}
+                  {pdfStatus("pdf-resume")}
                 </div>
               </Card>
 
@@ -1435,9 +1435,15 @@ export default function Admin() {
   );
 
   function updateWork(idx: number, key: keyof WorkItem, value: any) {
-    const next = [...draft.works.items];
-    next[idx] = { ...next[idx], [key]: value };
-    update("works.items", next);
+    setDraft((current) => ({
+      ...current,
+      works: {
+        ...current.works,
+        items: current.works.items.map((work, index) =>
+          index === idx ? { ...work, [key]: value } : work
+        ),
+      },
+    }));
   }
 
   /**
