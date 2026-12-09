@@ -486,16 +486,24 @@ function WorkModal({
           {/* PDF */}
           {item.pdf && (
             <div className="border-b border-[color:var(--line)]">
-              <div className="flex items-center justify-between border-b border-[color:var(--line)] px-5 py-3 md:px-8">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[color:var(--line)] px-5 py-3 md:px-8">
                 <p className="eyebrow text-[10px]">PDF Document</p>
-                <a
-                  href={item.pdf}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="eyebrow flex items-center gap-2 text-[10px] text-[color:var(--accent)]"
-                >
-                  <Download size={12} /> 打开原文件
-                </a>
+                <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-2">
+                  {(item.pdfFiles && item.pdfFiles.length > 1
+                    ? item.pdfFiles
+                    : [{ url: item.pdf, name: "打开原文件" }]
+                  ).map((file) => (
+                    <a
+                      key={file.url}
+                      href={file.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex min-w-0 items-center gap-2 break-all text-xs text-[color:var(--accent)]"
+                    >
+                      <Download size={12} className="shrink-0" /> <span>{file.name}</span>
+                    </a>
+                  ))}
+                </div>
               </div>
               {item.pdfPages?.length ? (
                 <div className="bg-white">

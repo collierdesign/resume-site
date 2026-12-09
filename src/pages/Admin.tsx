@@ -28,7 +28,7 @@ import {
 } from "../lib/admin";
 import { useConfig, useConfigActions } from "../lib/useConfig";
 import { defaultConfig } from "../data/config";
-import type { PdfPreviewPage, SiteConfig, WorkItem } from "../types";
+import type { PdfPreviewPage, SiteConfig, WorkItem, WorkPdfFile } from "../types";
 import { ImageCropper } from "../components/ImageCropper";
 import { uploadImage, uploadPdf, MAX_IMAGE_BYTES, MAX_PDF_MB } from "../lib/storage";
 
@@ -96,6 +96,8 @@ export default function Admin() {
   const [pdfErrors, setPdfErrors] = useState<Record<string, string>>({});
   const [pdfPagesProgress, setPdfPagesProgress] = useState<Record<string, string>>({});
   const hasUploads = Object.keys(uploading).length > 0;
+  const [pdfQueue, setPdfQueue] = useState<{ index: number; files: File[] } | null>(null);
+  const workOrderLocked = hasUploads || pdfQueue !== null;
   /* 作品库逐项折叠：默认全部折叠，避免几十个作品堆在一起要一直滚。点标题/行展开才有 body */
   const [openWorks, setOpenWorks] = useState<Record<number, boolean>>({});
   /* 作品整行拖拽排序：ref 存拖动源（dragover 期间读不到 dataTransfer 数据），state 只管高亮 */
@@ -118,8 +120,8 @@ export default function Admin() {
 
   const handlePdf = async (
     key: string,
-    source: File | string,
-    apply: (url: string, pages: PdfPreviewPage[]) => void,
+    sources: (File | string)[],
+    apply: (files: WorkPdfFile[], pages: PdfPreviewPage[]) => void,
     generatePreview = false
   ) => {
     setPdfErrors((errors) => ({ ...errors, [key]: "" }));
@@ -127,20 +129,38 @@ export default function Admin() {
     const setProgress = (percent: number) =>
       setUploading((progress) => ({ ...progress, [key]: percent }));
     try {
-      const url = typeof source === "string"
-        ? source
-        : await uploadPdf(source, (percent) => setProgress(generatePreview ? Math.round(percent / 2) : percent));
-      let pages: PdfPreviewPage[] = [];
-      if (generatePreview) {
-        const start = typeof source === "string" ? 0 : 50;
-        setPdfPagesProgress((progress) => ({ ...progress, [key]: "正在读取 PDF 页面…" }));
-        const { uploadPdfPreview } = await import("../lib/pdfPreview");
-        pages = await uploadPdfPreview(source, (done, total) => {
-          setProgress(start + Math.round((done / total) * (100 - start)));
-          setPdfPagesProgress((progress) => ({ ...progress, [key]: `长图已生成 ${done} / ${total} 页` }));
-        });
+      const preview = generatePreview ? await import("../lib/pdfPreview") : null;
+      const files: WorkPdfFile[] = [];
+      const pages: PdfPreviewPage[] = [];
+      for (const [index, source] of sources.entries()) {
+        const updateProgress = (percent: number) =>
+          setProgress(Math.round((index * 100 + percent) / sources.length));
+        const name = typeof source === "string" ? "原 PDF" : source.name;
+        const fileLabel = sources.length > 1 ? `第 ${index + 1} / ${sources.length} 份 · ` : "";
+        const setDetail = (status: string) =>
+          setPdfPagesProgress((progress) => ({ ...progress, [key]: fileLabel + status }));
+        try {
+          if (sources.length > 1) setDetail(`正在上传 ${name}…`);
+          const url = typeof source === "string"
+            ? source
+            : await uploadPdf(source, (percent) => updateProgress(preview ? percent / 2 : percent));
+          if (preview) {
+            const start = typeof source === "string" ? 0 : 50;
+            setDetail("正在读取 PDF 页面…");
+            const rendered = await preview.uploadPdfPreview(source, (done, total) => {
+              updateProgress(start + (done / total) * (100 - start));
+              setDetail(`长图已生成 ${done} / ${total} 页`);
+            });
+            for (const page of rendered) pages.push(page);
+          }
+          files.push({ url, name });
+        } catch (error) {
+          if (sources.length === 1) throw error;
+          const message = error instanceof Error ? error.message : "处理失败";
+          throw new Error(`${fileLabel}${name}：${message}`);
+        }
       }
-      apply(url, pages);
+      apply(files, pages);
     } catch (error) {
       setPdfErrors((errors) => ({
         ...errors,
@@ -158,6 +178,21 @@ export default function Admin() {
         return next;
       });
     }
+  };
+
+  const uploadWorkPdfs = (index: number, files: File[]) =>
+    handlePdf(`pdf-${index}`, files, (originals, pages) => {
+      patchWork(index, { pdf: originals[0].url, pdfFiles: originals, pdfPages: pages });
+      setPdfQueue((queue) => queue?.index === index ? null : queue);
+    }, true);
+
+  const moveQueuedPdf = (from: number, to: number) => {
+    setPdfQueue((queue) => {
+      if (!queue || to < 0 || to >= queue.files.length) return queue;
+      const files = [...queue.files];
+      [files[from], files[to]] = [files[to], files[from]];
+      return { ...queue, files };
+    });
   };
 
   const pdfStatus = (key: string) => (
@@ -384,14 +419,14 @@ export default function Admin() {
           <div className="mt-8 pt-8 border-t border-white/10 space-y-2">
             <button
               onClick={save}
-              disabled={saving || hasUploads}
+              disabled={saving || workOrderLocked}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-white text-black text-xs uppercase tracking-[0.2em] hover:bg-white/90 transition disabled:opacity-60"
             >
               <Save size={14} /> {saving ? "保存中… Saving…" : "保存更改 · Save Changes"}
             </button>
             <button
               onClick={reset}
-              disabled={saving || hasUploads}
+              disabled={saving || workOrderLocked}
               className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-transparent text-white/60 text-xs uppercase tracking-[0.2em] hover:bg-white/5 transition"
             >
               <RefreshCw size={14} /> 重置示例 · Reset to demo
@@ -784,6 +819,8 @@ export default function Admin() {
               <div className="space-y-4">
                 {draft.works.items.map((w, i) => {
                   const open = !!openWorks[i];
+                  const queuedFiles = pdfQueue?.index === i ? pdfQueue.files : [];
+                  const pdfBusy = `pdf-${i}` in uploading;
                   return (
                   <div
                     key={i}
@@ -827,7 +864,7 @@ export default function Admin() {
                         dragWorkRef.current = null;
                         setDragWork(null);
                         setDragOverWork(null);
-                        if (from === i) return;
+                        if (from === i || workOrderLocked) return;
                         const next = [...draft.works.items];
                         const [moved] = next.splice(from, 1);
                         next.splice(i, 0, moved);
@@ -849,7 +886,7 @@ export default function Admin() {
                     >
                       {/* 拖拽把手（唯一能发起拖拽的位置） */}
                       <span
-                        draggable={!hasUploads}
+                        draggable={!workOrderLocked}
                         title="按住上下拖动调整顺序"
                         className="flex w-9 shrink-0 cursor-grab items-center justify-center border-r border-white/10 text-white/30 transition hover:bg-white/5 hover:text-white/70 active:cursor-grabbing"
                       >
@@ -901,7 +938,7 @@ export default function Admin() {
                       </button>
                       <button
                         type="button"
-                        disabled={hasUploads}
+                        disabled={workOrderLocked}
                         onClick={() =>
                           update(
                             "works.items",
@@ -1074,41 +1111,74 @@ export default function Admin() {
                       </p>
                     </Field>
 
-                    <Field label="PDF 附件（上传后自动生成长图）">
-                      <div className="flex gap-2">
-                        <Input
-                          value={w.pdf || ""}
-                          onChange={(v) => patchWork(i, { pdf: v, pdfPages: [] })}
-                          disabled={`pdf-${i}` in uploading}
-                          placeholder="/works/青山计划.pdf 或 https://..."
-                        />
+                    <Field label="PDF 附件（可按顺序合成长图）">
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        {(w.pdfFiles?.length ?? 0) < 2 && (
+                          <Input
+                            value={w.pdf || ""}
+                            onChange={(v) => patchWork(i, { pdf: v, pdfFiles: [], pdfPages: [] })}
+                            disabled={pdfBusy || queuedFiles.length > 0}
+                            placeholder="/works/青山计划.pdf 或 https://..."
+                          />
+                        )}
                         <label className="flex items-center gap-1 px-3 py-2 border border-white/20 text-[10px] uppercase tracking-[0.2em] cursor-pointer hover:bg-white/5 shrink-0">
-                          <Upload size={12} /> 上传 PDF（≤{MAX_PDF_MB} MB）
+                          <Upload size={12} /> 选择 PDF（单份 ≤{MAX_PDF_MB} MB）
                           <input
                             type="file"
                             accept=".pdf,application/pdf"
-                            disabled={`pdf-${i}` in uploading}
+                            multiple
+                            disabled={pdfBusy || (pdfQueue !== null && pdfQueue.index !== i)}
                             className="hidden"
                             onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (!f) return;
+                              const files = Array.from(e.target.files || []);
                               e.target.value = "";
-                              void handlePdf(`pdf-${i}`, f, (url, pages) => patchWork(i, { pdf: url, pdfPages: pages }), true);
+                              if (!files.length) return;
+                              setPdfQueue({ index: i, files: [...queuedFiles, ...files] });
                             }}
                           />
                         </label>
                       </div>
+                      {queuedFiles.length > 0 && (
+                        <div className="mt-3 space-y-3 border border-white/10 p-3">
+                          <ol className="space-y-2">
+                            {queuedFiles.map((file, index) => (
+                              <li key={index} className="flex items-center gap-2 text-xs">
+                                <span className="min-w-0 flex-1 break-all">{index + 1}. {file.name}</span>
+                                <button type="button" disabled={pdfBusy || index === 0}
+                                  aria-label={`上移 ${file.name}`} onClick={() => moveQueuedPdf(index, index - 1)}
+                                  className="shrink-0 border border-white/20 px-2 py-1 disabled:opacity-40">上移</button>
+                                <button type="button" disabled={pdfBusy || index === queuedFiles.length - 1}
+                                  aria-label={`下移 ${file.name}`} onClick={() => moveQueuedPdf(index, index + 1)}
+                                  className="shrink-0 border border-white/20 px-2 py-1 disabled:opacity-40">下移</button>
+                                <button type="button" disabled={pdfBusy}
+                                  aria-label={`移除 ${file.name}`}
+                                  onClick={() => {
+                                    const files = queuedFiles.filter((_, position) => index !== position);
+                                    setPdfQueue(files.length ? { index: i, files } : null);
+                                  }}
+                                  className="shrink-0 px-1 py-1 text-rose-400 disabled:opacity-40">移除</button>
+                              </li>
+                            ))}
+                          </ol>
+                          <div className="flex flex-wrap gap-2 text-xs">
+                            <button type="button" disabled={pdfBusy} onClick={() => void uploadWorkPdfs(i, queuedFiles)}
+                              className="border border-white/30 px-3 py-2 disabled:opacity-40">按此顺序上传并生成长图</button>
+                            <button type="button" disabled={pdfBusy} onClick={() => setPdfQueue(null)}
+                              className="px-3 py-2 text-white/65 disabled:opacity-40">取消选择</button>
+                          </div>
+                        </div>
+                      )}
                       {pdfStatus(`pdf-${i}`)}
                       {w.pdf && (
                         <div className="mt-2 border border-white/10 bg-black/30">
                           <div className="flex items-center justify-between px-3 py-2 border-b border-white/10">
                             <p className="text-[10px] uppercase tracking-[0.25em] text-white/60">
-                              {w.pdfPages?.length ? `长图预览 · ${w.pdfPages.length} 页` : "原 PDF"}
+                              {w.pdfPages?.length ? `长图预览 · ${w.pdfFiles?.length || 1} 份 PDF · ${w.pdfPages.length} 页` : "原 PDF"}
                             </p>
                             <button
                               type="button"
-                              disabled={`pdf-${i}` in uploading}
-                              onClick={() => patchWork(i, { pdf: "", pdfPages: [] })}
+                              disabled={pdfBusy || queuedFiles.length > 0}
+                              onClick={() => patchWork(i, { pdf: "", pdfFiles: [], pdfPages: [] })}
                               className="text-rose-400 hover:text-rose-300 text-[10px] uppercase tracking-[0.2em] inline-flex items-center gap-1"
                             >
                               <Trash2 size={10} /> 清除
@@ -1119,8 +1189,9 @@ export default function Admin() {
                           ) : (
                             <button
                               type="button"
-                              disabled={`pdf-${i}` in uploading}
-                              onClick={() => void handlePdf(`pdf-${i}`, w.pdf!, (url, pages) => patchWork(i, { pdf: url, pdfPages: pages }), true)}
+                              disabled={pdfBusy || queuedFiles.length > 0}
+                              onClick={() => void handlePdf(`pdf-${i}`, (w.pdfFiles?.length ? w.pdfFiles.map((file) => file.url) : [w.pdf!]),
+                                (_, pages) => patchWork(i, { pdfPages: pages }), true)}
                               className="m-3 border border-white/20 px-3 py-2 text-xs hover:bg-white/10 disabled:opacity-50"
                             >
                               为已有 PDF 生成长图
@@ -1339,7 +1410,7 @@ export default function Admin() {
                         const f = e.target.files?.[0];
                         if (!f) return;
                         e.target.value = "";
-                        void handlePdf("pdf-resume", f, (url) => update("pdf.url", url));
+                        void handlePdf("pdf-resume", [f], ([file]) => update("pdf.url", file.url));
                       }}
                     />
                   </label>
@@ -1406,6 +1477,7 @@ export default function Admin() {
                     <input
                       type="file"
                       accept="application/json"
+                      disabled={workOrderLocked}
                       className="hidden"
                       onChange={(e) => {
                         const f = e.target.files?.[0];

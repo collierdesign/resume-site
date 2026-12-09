@@ -37,6 +37,11 @@ export interface PdfPreviewPage {
   height: number;
 }
 
+export interface WorkPdfFile {
+  url: string;
+  name: string;
+}
+
 export interface WorkItem {
   title: string;
   year: string;
@@ -44,6 +49,7 @@ export interface WorkItem {
   cover?: string;
   gallery?: string[];
   pdf?: string;
+  pdfFiles?: WorkPdfFile[];
   pdfPages?: PdfPreviewPage[];
   description: string;
   role?: string;
