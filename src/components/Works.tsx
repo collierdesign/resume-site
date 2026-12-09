@@ -3,20 +3,9 @@ import { motion, AnimatePresence, useDragControls } from "framer-motion";
 import { ArrowUpRight, Download } from "lucide-react";
 import { SectionHead } from "./SectionHead";
 import { useConfig } from "../lib/useConfig";
+import type { WorkItem } from "../types";
 
 const WorkPdf = lazy(() => import("./WorkPdf"));
-
-type WorkItem = {
-  title: string;
-  tag: string;
-  year: string;
-  cover?: string;
-  gallery?: string[];
-  pdf?: string;
-  description: string;
-  role?: string;
-  link?: string;
-};
 
 const W = { "--w-from": 400, "--w-to": 700 } as React.CSSProperties;
 
@@ -161,9 +150,11 @@ function WorkCard({
      IntersectionObserver 窄带方案在快速滚动时会漏掉第一个作品的弹出/收起 */
   const coverRef = useRef<HTMLDivElement>(null);
   const [failedCovers, setFailedCovers] = useState<string[]>([]);
-  const cover = [item.cover, ...(item.gallery || [])].find(
+  const firstPdfPage = item.pdfPages?.[0];
+  const cover = [item.cover, ...(item.gallery || []), firstPdfPage?.url].find(
     (src) => src && !failedCovers.includes(src)
   );
+  const pdfCover = cover === firstPdfPage?.url ? firstPdfPage : undefined;
   const [veilUp, setVeilUp] = useState(false);
   useEffect(() => {
     const el = coverRef.current;
@@ -210,10 +201,12 @@ function WorkCard({
           <img
             key={cover}
             src={cover}
+            width={pdfCover?.width}
+            height={pdfCover?.height}
             alt={item.title}
             loading="lazy"
             onError={() => setFailedCovers((failed) => [...failed, cover])}
-            className="block w-full grayscale-[18%] transition-[filter] duration-[1400ms] ease-silk group-hover:grayscale-0"
+            className="block h-auto w-full grayscale-[18%] transition-[filter] duration-[1400ms] ease-silk group-hover:grayscale-0"
           />
         ) : item.pdf ? (
           <Suspense fallback={<div className="aspect-video bg-[color:var(--bg)]" />}>
@@ -504,9 +497,26 @@ function WorkModal({
                   <Download size={12} /> 打开原文件
                 </a>
               </div>
-              <Suspense fallback={<p role="status" className="p-6">正在加载 PDF…</p>}>
-                <WorkPdf key={item.pdf} url={item.pdf} title={item.title} />
-              </Suspense>
+              {item.pdfPages?.length ? (
+                <div className="bg-white">
+                  {item.pdfPages.map((page, index) => (
+                    <img
+                      key={page.url}
+                      src={page.url}
+                      width={page.width}
+                      height={page.height}
+                      loading={index === 0 ? "eager" : "lazy"}
+                      decoding="async"
+                      alt={`${item.title}，第 ${index + 1} 页`}
+                      className="block h-auto w-full"
+                    />
+                  ))}
+                </div>
+              ) : (
+                <Suspense fallback={<p role="status" className="p-6">正在加载 PDF…</p>}>
+                  <WorkPdf key={item.pdf} url={item.pdf} title={item.title} />
+                </Suspense>
+              )}
             </div>
           )}
 

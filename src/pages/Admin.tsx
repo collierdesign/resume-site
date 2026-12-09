@@ -28,7 +28,7 @@ import {
 } from "../lib/admin";
 import { useConfig, useConfigActions } from "../lib/useConfig";
 import { defaultConfig } from "../data/config";
-import type { SiteConfig, WorkItem } from "../types";
+import type { PdfPreviewPage, SiteConfig, WorkItem } from "../types";
 import { ImageCropper } from "../components/ImageCropper";
 import { uploadImage, uploadPdf, MAX_IMAGE_BYTES, MAX_PDF_MB } from "../lib/storage";
 
@@ -94,6 +94,7 @@ export default function Admin() {
   /** 上传进度：key → 0-100 */
   const [uploading, setUploading] = useState<Record<string, number>>({});
   const [pdfErrors, setPdfErrors] = useState<Record<string, string>>({});
+  const [pdfPagesProgress, setPdfPagesProgress] = useState<Record<string, string>>({});
   const hasUploads = Object.keys(uploading).length > 0;
   /* 作品库逐项折叠：默认全部折叠，避免几十个作品堆在一起要一直滚。点标题/行展开才有 body */
   const [openWorks, setOpenWorks] = useState<Record<number, boolean>>({});
@@ -115,13 +116,31 @@ export default function Admin() {
     return <AuthGate onAuthed={() => setAuthed(true)} />;
   }
 
-  const handlePdf = async (key: string, file: File, apply: (url: string) => void) => {
+  const handlePdf = async (
+    key: string,
+    source: File | string,
+    apply: (url: string, pages: PdfPreviewPage[]) => void,
+    generatePreview = false
+  ) => {
     setPdfErrors((errors) => ({ ...errors, [key]: "" }));
     setUploading((progress) => ({ ...progress, [key]: 0 }));
+    const setProgress = (percent: number) =>
+      setUploading((progress) => ({ ...progress, [key]: percent }));
     try {
-      apply(await uploadPdf(file, (percent) =>
-        setUploading((progress) => ({ ...progress, [key]: percent }))
-      ));
+      const url = typeof source === "string"
+        ? source
+        : await uploadPdf(source, (percent) => setProgress(generatePreview ? Math.round(percent / 2) : percent));
+      let pages: PdfPreviewPage[] = [];
+      if (generatePreview) {
+        const start = typeof source === "string" ? 0 : 50;
+        setPdfPagesProgress((progress) => ({ ...progress, [key]: "正在读取 PDF 页面…" }));
+        const { uploadPdfPreview } = await import("../lib/pdfPreview");
+        pages = await uploadPdfPreview(source, (done, total) => {
+          setProgress(start + Math.round((done / total) * (100 - start)));
+          setPdfPagesProgress((progress) => ({ ...progress, [key]: `长图已生成 ${done} / ${total} 页` }));
+        });
+      }
+      apply(url, pages);
     } catch (error) {
       setPdfErrors((errors) => ({
         ...errors,
@@ -133,12 +152,18 @@ export default function Admin() {
         delete next[key];
         return next;
       });
+      setPdfPagesProgress((progress) => {
+        const next = { ...progress };
+        delete next[key];
+        return next;
+      });
     }
   };
 
   const pdfStatus = (key: string) => (
     <>
       {progressBar(key)}
+      {pdfPagesProgress[key] && <p role="status" className="mt-4 text-xs text-white/60">{pdfPagesProgress[key]}</p>}
       {pdfErrors[key] && <p role="alert" className="mt-2 text-xs text-rose-400">{pdfErrors[key]}</p>}
     </>
   );
@@ -1049,11 +1074,12 @@ export default function Admin() {
                       </p>
                     </Field>
 
-                    <Field label="PDF 附件 / PDF File（弹窗内直接预览）">
+                    <Field label="PDF 附件（上传后自动生成长图）">
                       <div className="flex gap-2">
                         <Input
                           value={w.pdf || ""}
-                          onChange={(v) => updateWork(i, "pdf", v)}
+                          onChange={(v) => patchWork(i, { pdf: v, pdfPages: [] })}
+                          disabled={`pdf-${i}` in uploading}
                           placeholder="/works/青山计划.pdf 或 https://..."
                         />
                         <label className="flex items-center gap-1 px-3 py-2 border border-white/20 text-[10px] uppercase tracking-[0.2em] cursor-pointer hover:bg-white/5 shrink-0">
@@ -1067,7 +1093,7 @@ export default function Admin() {
                               const f = e.target.files?.[0];
                               if (!f) return;
                               e.target.value = "";
-                              void handlePdf(`pdf-${i}`, f, (url) => updateWork(i, "pdf", url));
+                              void handlePdf(`pdf-${i}`, f, (url, pages) => patchWork(i, { pdf: url, pdfPages: pages }), true);
                             }}
                           />
                         </label>
@@ -1077,21 +1103,29 @@ export default function Admin() {
                         <div className="mt-2 border border-white/10 bg-black/30">
                           <div className="flex items-center justify-between px-3 py-2 border-b border-white/10">
                             <p className="text-[10px] uppercase tracking-[0.25em] text-white/60">
-                              预览
+                              {w.pdfPages?.length ? `长图预览 · ${w.pdfPages.length} 页` : "原 PDF"}
                             </p>
                             <button
                               type="button"
-                              onClick={() => updateWork(i, "pdf", "")}
+                              disabled={`pdf-${i}` in uploading}
+                              onClick={() => patchWork(i, { pdf: "", pdfPages: [] })}
                               className="text-rose-400 hover:text-rose-300 text-[10px] uppercase tracking-[0.2em] inline-flex items-center gap-1"
                             >
                               <Trash2 size={10} /> 清除
                             </button>
                           </div>
-                          <iframe
-                            src={w.pdf}
-                            title="PDF preview"
-                            className="w-full h-48"
-                          />
+                          {w.pdfPages?.[0] ? (
+                            <img src={w.pdfPages[0].url} alt="长图首页" className="block max-h-48 w-full object-contain" />
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={`pdf-${i}` in uploading}
+                              onClick={() => void handlePdf(`pdf-${i}`, w.pdf!, (url, pages) => patchWork(i, { pdf: url, pdfPages: pages }), true)}
+                              className="m-3 border border-white/20 px-3 py-2 text-xs hover:bg-white/10 disabled:opacity-50"
+                            >
+                              为已有 PDF 生成长图
+                            </button>
+                          )}
                         </div>
                       )}
                     </Field>
@@ -1435,12 +1469,16 @@ export default function Admin() {
   );
 
   function updateWork(idx: number, key: keyof WorkItem, value: any) {
+    patchWork(idx, { [key]: value });
+  }
+
+  function patchWork(idx: number, patch: Partial<WorkItem>) {
     setDraft((current) => ({
       ...current,
       works: {
         ...current.works,
         items: current.works.items.map((work, index) =>
-          index === idx ? { ...work, [key]: value } : work
+          index === idx ? { ...work, ...patch } : work
         ),
       },
     }));
@@ -1662,15 +1700,18 @@ function Input({
   onChange,
   placeholder,
   type = "text",
+  disabled,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   type?: string;
+  disabled?: boolean;
 }) {
   return (
     <input
       type={type}
+      disabled={disabled}
       value={value || ""}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}

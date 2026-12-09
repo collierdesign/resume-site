@@ -31,6 +31,12 @@ export interface ExperienceItem {
   highlights?: string[];
 }
 
+export interface PdfPreviewPage {
+  url: string;
+  width: number;
+  height: number;
+}
+
 export interface WorkItem {
   title: string;
   year: string;
@@ -38,6 +44,7 @@ export interface WorkItem {
   cover?: string;
   gallery?: string[];
   pdf?: string;
+  pdfPages?: PdfPreviewPage[];
   description: string;
   role?: string;
   link?: string;
