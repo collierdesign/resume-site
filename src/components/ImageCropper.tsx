@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X, Check, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
+import type { PdfCover } from "../types";
 
 /**
  * 专业图片裁剪预览窗口（视窗固定、图片移动缩放方案）。
@@ -15,23 +16,23 @@ const RATIOS: { label: string; value: number | null }[] = [
   { label: "16:9", value: 16 / 9 },
 ];
 
-const STAGE_W = 560;
-const STAGE_H = 400;
 const MAX_OUT_W = 1600;
 
 type Pt = { x: number; y: number };
 
-export function ImageCropper({
-  file,
-  onConfirm,
-  onCancel,
-}: {
-  file: File;
-  onConfirm: (f: File) => void;
-  onCancel: () => void;
-}) {
+export type CropJob =
+  | { file: File; workCover: boolean; onConfirm: (file: File) => void }
+  | { pageUrl: string; initial?: PdfCover; onSelect: (crop: PdfCover) => void };
+
+export function ImageCropper(props: CropJob & { onCancel: () => void }) {
+  const { onCancel } = props;
+  const locked = "pageUrl" in props || props.workCover;
+  const source = "pageUrl" in props ? props.pageUrl : props.file;
+  const initial = "pageUrl" in props ? props.initial : undefined;
   const [img, setImg] = useState<HTMLImageElement | null>(null);
-  const [ratio, setRatio] = useState<number | null>(4 / 3);
+  const [ratio, setRatio] = useState<number | null>(locked ? 16 / 9 : 4 / 3);
+  const [loadError, setLoadError] = useState(false);
+  const [stage, setStage] = useState({ width: 480, height: 360 });
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState<Pt>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -40,26 +41,44 @@ export function ImageCropper({
   const stageRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width && height) setStage({ width, height });
+    });
+    observer.observe(stageRef.current!);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      observer.disconnect();
+      document.body.style.overflow = previous;
+    };
+  }, []);
+
   /* 加载图片 */
   useEffect(() => {
-    const url = URL.createObjectURL(file);
+    const url = typeof source === "string" ? source : URL.createObjectURL(source);
     const im = new Image();
     im.onload = () => setImg(im);
+    im.onerror = () => setLoadError(true);
     im.src = url;
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
+    return () => {
+      im.onload = im.onerror = null;
+      if (typeof source !== "string") URL.revokeObjectURL(url);
+    };
+  }, [source]);
 
   /* 裁剪框尺寸（按舞台内最大适配） */
   const crop = useMemo(() => {
     const r = ratio ?? (img ? img.width / img.height : 4 / 3);
-    let w = STAGE_W * 0.8;
+    let w = stage.width * 0.88;
     let h = w / r;
-    if (h > STAGE_H * 0.8) {
-      h = STAGE_H * 0.8;
+    if (h > stage.height * 0.88) {
+      h = stage.height * 0.88;
       w = h * r;
     }
     return { w, h, r };
-  }, [ratio, img]);
+  }, [ratio, img, stage]);
 
   /* 最小缩放：保证图片 cover 裁剪框 */
   const minScale = useMemo(() => {
@@ -70,9 +89,18 @@ export function ImageCropper({
   /* 初始/比例变化时重置缩放居中 */
   useEffect(() => {
     if (!img) return;
-    setScale(minScale * 1.02);
+    if (initial && initial.url === source) {
+      const s = crop.w / (initial.width * img.width);
+      setScale(s);
+      setOffset({
+        x: (0.5 - initial.x - initial.width / 2) * img.width * s,
+        y: (0.5 - initial.y - initial.height / 2) * img.height * s,
+      });
+      return;
+    }
+    setScale(minScale);
     setOffset({ x: 0, y: 0 });
-  }, [img, minScale, crop.w, crop.h]);
+  }, [img, minScale, crop.w, crop.h, initial, source]);
 
   const clampOffset = useCallback(
     (o: Pt, s: number): Pt => {
@@ -129,11 +157,19 @@ export function ImageCropper({
     if (!img || busy) return;
     setBusy(true);
     try {
-      const outW = Math.min(MAX_OUT_W, Math.round(img.width / (scale / (crop.w / crop.w)) * (crop.w / crop.w)));
       // 输出宽度：按显示比例换算——裁剪框像素对应图片像素 = crop.w / scale
       const srcW = crop.w / scale;
       const srcH = crop.h / scale;
-      const outWidth = Math.min(MAX_OUT_W, Math.round(srcW));
+      const sx = (img.width - srcW) / 2 - offset.x / scale;
+      const sy = (img.height - srcH) / 2 - offset.y / scale;
+      if ("pageUrl" in props) {
+        props.onSelect({
+          url: props.pageUrl, x: sx / img.width, y: sy / img.height,
+          width: srcW / img.width, height: srcH / img.height,
+        });
+        return;
+      }
+      const outWidth = Math.min(MAX_OUT_W, locked ? Math.max(16, Math.round(srcW / 16) * 16) : Math.round(srcW));
       const outHeight = Math.round(outWidth / crop.r);
 
       const canvas = document.createElement("canvas");
@@ -143,22 +179,14 @@ export function ImageCropper({
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, outWidth, outHeight);
 
-      // 裁剪框左上在图片坐标系中的位置：
-      // 图片显示在舞台中心 + offset；裁剪框位于舞台中心。
-      const imgLeftOnStage = (STAGE_W - img.width * scale) / 2 + offset.x;
-      const imgTopOnStage = (STAGE_H - img.height * scale) / 2 + offset.y;
-      const cropLeftOnStage = (STAGE_W - crop.w) / 2;
-      const cropTopOnStage = (STAGE_H - crop.h) / 2;
-      const sx = (cropLeftOnStage - imgLeftOnStage) / scale;
-      const sy = (cropTopOnStage - imgTopOnStage) / scale;
 
       ctx.drawImage(img, sx, sy, srcW, srcH, 0, 0, outWidth, outHeight);
       const blob = await new Promise<Blob | null>((res) =>
         canvas.toBlob(res, "image/jpeg", 0.92)
       );
       if (!blob) throw new Error("导出失败");
-      const name = file.name.replace(/\.[^.]+$/, "") + "-crop.jpg";
-      onConfirm(new File([blob], name, { type: "image/jpeg" }));
+      const name = props.file.name.replace(/\.[^.]+$/, "") + "-crop.jpg";
+      props.onConfirm(new File([blob], name, { type: "image/jpeg" }));
     } finally {
       setBusy(false);
     }
@@ -176,12 +204,8 @@ export function ImageCropper({
     const ctx = cv.getContext("2d")!;
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, pw, ph);
-    const imgLeftOnStage = (STAGE_W - img.width * scale) / 2 + offset.x;
-    const imgTopOnStage = (STAGE_H - img.height * scale) / 2 + offset.y;
-    const cropLeftOnStage = (STAGE_W - crop.w) / 2;
-    const cropTopOnStage = (STAGE_H - crop.h) / 2;
-    const sx = (cropLeftOnStage - imgLeftOnStage) / scale;
-    const sy = (cropTopOnStage - imgTopOnStage) / scale;
+    const sx = (img.width - crop.w / scale) / 2 - offset.x / scale;
+    const sy = (img.height - crop.h / scale) / 2 - offset.y / scale;
     ctx.drawImage(img, sx, sy, crop.w / scale, crop.h / scale, 0, 0, pw, ph);
   }, [img, scale, offset, crop]);
 
@@ -191,7 +215,7 @@ export function ImageCropper({
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-3xl border border-white/15 bg-[#101010]">
+      <div role="dialog" aria-label="裁剪封面" aria-modal="true" className="max-h-[94dvh] w-full max-w-3xl overflow-y-auto overscroll-contain border border-white/15 bg-[#101010]">
         {/* 标题栏 */}
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-3">
           <p className="text-xs uppercase tracking-[0.25em] text-white/70">
@@ -210,19 +234,20 @@ export function ImageCropper({
           {/* 工作区 */}
           <div
             ref={stageRef}
-            className="relative select-none overflow-hidden bg-black"
+            className="relative h-[min(40dvh,400px)] min-w-0 select-none overflow-hidden bg-black md:h-[400px]"
             style={{
               width: "100%",
-              height: STAGE_H,
               cursor: dragging ? "grabbing" : "grab",
               touchAction: "none",
             }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
             onPointerLeave={onPointerUp}
             onWheel={onWheel}
           >
+            {loadError && <p role="alert" className="p-5 text-sm text-rose-300">图片加载失败，请重新选择页面。</p>}
             {img && (
               <img
                 src={img.src}
@@ -232,8 +257,8 @@ export function ImageCropper({
                 style={{
                   width: img.width * scale,
                   height: img.height * scale,
-                  left: (STAGE_W - img.width * scale) / 2 + offset.x,
-                  top: (STAGE_H - img.height * scale) / 2 + offset.y,
+                  left: (stage.width - img.width * scale) / 2 + offset.x,
+                  top: (stage.height - img.height * scale) / 2 + offset.y,
                   maxWidth: "none",
                 }}
               />
@@ -242,8 +267,8 @@ export function ImageCropper({
             <div
               className="pointer-events-none absolute"
               style={{
-                left: (STAGE_W - crop.w) / 2,
-                top: (STAGE_H - crop.h) / 2,
+                left: (stage.width - crop.w) / 2,
+                top: (stage.height - crop.h) / 2,
                 width: crop.w,
                 height: crop.h,
                 boxShadow: "0 0 0 9999px rgba(0,0,0,.62)",
@@ -267,7 +292,7 @@ export function ImageCropper({
                 比例 / Ratio
               </p>
               <div className="flex flex-wrap gap-1.5">
-                {RATIOS.map((r) => (
+                {locked ? <span className="text-xs">16:9 · 拖动图片调整位置</span> : RATIOS.map((r) => (
                   <button
                     key={r.label}
                     onClick={() => setRatio(r.value)}
@@ -293,6 +318,7 @@ export function ImageCropper({
                 </button>
                 <input
                   type="range"
+                  aria-label="裁剪缩放"
                   min={minScale}
                   max={minScale * 6}
                   step={minScale * 0.02}
@@ -306,7 +332,7 @@ export function ImageCropper({
               </div>
               <button
                 onClick={() => {
-                  setScale(minScale * 1.02);
+                  setScale(minScale);
                   setOffset({ x: 0, y: 0 });
                 }}
                 className="mt-2 inline-flex items-center gap-1 text-[10px] uppercase tracking-[0.2em] text-white/45 hover:text-white"

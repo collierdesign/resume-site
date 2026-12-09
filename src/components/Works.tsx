@@ -1,6 +1,7 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { motion, AnimatePresence, useDragControls } from "framer-motion";
-import { ArrowUpRight, Download } from "lucide-react";
+import { ArrowUpRight, Download, ChevronLeft, ChevronRight, Minus, Plus, X, Maximize } from "lucide-react";
+import { WorkCover } from "./WorkCover";
 import { SectionHead } from "./SectionHead";
 import { useConfig } from "../lib/useConfig";
 import type { WorkItem } from "../types";
@@ -17,6 +18,17 @@ export function Works() {
   const works: WorkItem[] = cfg.works.items || [];
   const [active, setActive] = useState<number | null>(null);
   const [expanded, setExpanded] = useState(false);
+
+  function openWork(index: number) {
+    window.history.pushState({ ...window.history.state, workModal: true }, "");
+    setActive(index);
+  }
+
+  useEffect(() => {
+    const close = () => setActive(null);
+    window.addEventListener("popstate", close);
+    return () => window.removeEventListener("popstate", close);
+  }, []);
 
   if (works.length === 0) return null;
 
@@ -61,7 +73,7 @@ export function Works() {
               key={`M-${i}`}
               item={w}
               index={i}
-              onOpen={() => setActive(i)}
+              onOpen={() => openWork(i)}
             />
           ))}
         </div>
@@ -74,7 +86,7 @@ export function Works() {
                 key={`L-${i}`}
                 item={w}
                 index={i * 2}
-                onOpen={() => setActive(i * 2)}
+                onOpen={() => openWork(i * 2)}
               />
             ))}
           </div>
@@ -84,7 +96,7 @@ export function Works() {
                 key={`R-${i}`}
                 item={w}
                 index={i * 2 + 1}
-                onOpen={() => setActive(i * 2 + 1)}
+                onOpen={() => openWork(i * 2 + 1)}
               />
             ))}
           </div>
@@ -120,12 +132,15 @@ export function Works() {
 
       <AnimatePresence>
         {active !== null && works[active] && (
-          <WorkModal
+          <WorkViewer
             key="modal"
             item={works[active]}
             index={active}
             total={works.length}
-            onClose={() => setActive(null)}
+            onClose={() => {
+              setActive(null);
+              if (window.history.state?.workModal) window.history.back();
+            }}
             onPrev={() => setActive((active - 1 + works.length) % works.length)}
             onNext={() => setActive((active + 1) % works.length)}
           />
@@ -151,10 +166,9 @@ function WorkCard({
   const coverRef = useRef<HTMLDivElement>(null);
   const [failedCovers, setFailedCovers] = useState<string[]>([]);
   const firstPdfPage = item.pdfPages?.[0];
-  const cover = [item.cover, ...(item.gallery || []), firstPdfPage?.url].find(
+  const cover = [item.pdfCover?.url, item.cover, ...(item.gallery || []), firstPdfPage?.url].find(
     (src) => src && !failedCovers.includes(src)
   );
-  const pdfCover = cover === firstPdfPage?.url ? firstPdfPage : undefined;
   const [veilUp, setVeilUp] = useState(false);
   useEffect(() => {
     const el = coverRef.current;
@@ -194,19 +208,14 @@ function WorkCard({
     >
       <div
         ref={coverRef}
-        className="relative w-full overflow-hidden border border-[color:var(--line)]"
+        className="relative aspect-video w-full overflow-hidden ring-1 ring-inset ring-[color:var(--line)]"
       >
-        {/* 封面：按后台裁剪的原始比例完整显示（所见即所得，不再二次裁切） */}
         {cover ? (
-          <img
+          <WorkCover
             key={cover}
+            item={item}
             src={cover}
-            width={pdfCover?.width}
-            height={pdfCover?.height}
-            alt={item.title}
-            loading="lazy"
             onError={() => setFailedCovers((failed) => [...failed, cover])}
-            className="block h-auto w-full grayscale-[18%] transition-[filter] duration-[1400ms] ease-silk group-hover:grayscale-0"
           />
         ) : item.pdf ? (
           <Suspense fallback={<div className="aspect-video bg-[color:var(--bg)]" />}>
@@ -281,275 +290,238 @@ function Reveal({
   );
 }
 
-/* ───────────────── 弹窗 ───────────────── */
-function WorkModal({
-  item,
-  index,
-  total,
-  onClose,
-  onPrev,
-  onNext,
-}: {
+type ViewerProps = {
   item: WorkItem;
   index: number;
   total: number;
   onClose: () => void;
   onPrev: () => void;
   onNext: () => void;
-}) {
-  /* 手机端：弹窗改为底部半屏抽屉（头部可拖拽，上滑过半屏 / 下滑收起） */
-  const [isMobile, setIsMobile] = useState(
-    () =>
-      typeof window !== "undefined" &&
-      window.matchMedia("(max-width: 767px)").matches
-  );
+};
+
+function WorkViewer(props: ViewerProps) {
+  const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 767px)").matches);
+  const [expanded, setExpanded] = useState(false);
+  const dragControls = useDragControls();
+  const panel = useRef<HTMLDivElement>(null);
+  const callbacks = useRef(props);
+  callbacks.current = props;
+
   useEffect(() => {
     const mq = window.matchMedia("(max-width: 767px)");
-    const fn = () => setIsMobile(mq.matches);
-    mq.addEventListener("change", fn);
-    return () => mq.removeEventListener("change", fn);
-  }, []);
-
-  const dragControls = useDragControls();
-
-  /* 手机端：上滑展开全屏（100dvh），全屏下滑先收回半屏，半屏下滑收起弹窗 */
-  const [fullscreen, setFullscreen] = useState(false);
-
-  /* 最新回调存 ref：effect 只跑一次，避免反复解绑/绑定 */
-  const cbRef = useRef({ onClose, onPrev, onNext });
-  cbRef.current = { onClose, onPrev, onNext };
-
-  useEffect(() => {
-    const prev = document.body.style.overflow;
+    const resize = () => setMobile(mq.matches);
+    mq.addEventListener("change", resize);
+    const previous = document.body.style.overflow;
+    const opener = document.activeElement as HTMLElement | null;
     document.body.style.overflow = "hidden";
+    panel.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") cbRef.current.onClose();
-      if (e.key === "ArrowLeft") cbRef.current.onPrev();
-      if (e.key === "ArrowRight") cbRef.current.onNext();
+      if (e.key === "Escape" && !e.repeat) callbacks.current.onClose();
+      if (e.key === "Tab" && panel.current) {
+        const controls = Array.from(panel.current.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input, a[href], [tabindex="0"]'
+        )).filter((el) => el.getClientRects().length > 0);
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) {
+          e.preventDefault();
+          last?.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first?.focus();
+        }
+      }
+      if (e.target instanceof HTMLInputElement || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        e.preventDefault();
+        if (e.key === "ArrowLeft") callbacks.current.onPrev();
+        else callbacks.current.onNext();
+      }
     };
     window.addEventListener("keydown", onKey);
-
-    /* 打开时压入一条历史记录：手机返回键 = 关弹窗，而不是退出网站 */
-    window.history.pushState({ workModal: true }, "");
-    const onPop = () => cbRef.current.onClose();
-    window.addEventListener("popstate", onPop);
-
     return () => {
-      document.body.style.overflow = prev;
+      mq.removeEventListener("change", resize);
+      document.body.style.overflow = previous;
       window.removeEventListener("keydown", onKey);
-      window.removeEventListener("popstate", onPop);
-      /* 通过界面（而非返回键）关闭时，把压入的历史记录弹回去 */
-      if (window.history.state?.workModal) window.history.back();
+      opener?.focus({ preventScroll: true });
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const gallery: string[] = item.gallery?.length
-    ? item.gallery
-    : item.cover
-      ? [item.cover]
-      : [];
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.25 }}
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/40 md:items-center md:p-8"
-      onClick={onClose}
+      initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
+      className="fixed inset-0 z-[60] flex items-end bg-black/50 md:bg-[#141412]"
+      onClick={props.onClose}
     >
       <motion.div
-        initial={{
-          opacity: 0,
-          y: isMobile ? "100%" : 40,
-          scale: isMobile ? 1 : 0.985,
-        }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{
-          opacity: 0,
-          y: isMobile ? "100%" : 40,
-          scale: isMobile ? 1 : 0.985,
-        }}
-        transition={{ duration: isMobile ? 0.4 : 0.55, ease: [0.22, 1, 0.36, 1] }}
-        drag={isMobile ? "y" : false}
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label={props.item.title}
+        tabIndex={-1}
+        initial={{ y: mobile ? "100%" : 0 }}
+        animate={{ y: 0 }}
+        exit={{ y: mobile ? "100%" : 0 }}
+        transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+        drag={mobile ? "y" : false}
         dragListener={false}
         dragControls={dragControls}
         dragConstraints={{ top: 0, bottom: 0 }}
-        dragElastic={{ top: 0.55, bottom: 0.3 }}
+        dragElastic={{ top: 0.4, bottom: 0.3 }}
         onDragEnd={(_, info) => {
-          /* 上滑/快速上甩 → 展开全屏；下滑：全屏先收回半屏，半屏则收起弹窗 */
-          if (info.offset.y < -50 || info.velocity.y < -400) setFullscreen(true);
-          else if (info.offset.y > 120 || info.velocity.y > 600) {
-            if (fullscreen) setFullscreen(false);
-            else onClose();
+          if (info.offset.y < -50 || info.velocity.y < -400) setExpanded(true);
+          else if (info.offset.y > 100 || info.velocity.y > 600) {
+            if (expanded) setExpanded(false);
+            else props.onClose();
           }
         }}
-        className={`relative flex w-full select-none flex-col overflow-hidden rounded-t-2xl border border-white/15 bg-[#141412] shadow-[0_36px_110px_-18px_rgba(0,0,0,0.7)] transition-[height] duration-500 ease-silk md:h-auto md:max-h-[88vh] md:max-w-5xl md:bg-transparent md:select-text md:rounded-none ${
-          fullscreen ? "h-[100dvh]" : "h-[85vh]"
-        }`}
+        className={`flex w-full flex-col overflow-hidden bg-[#141412] text-white outline-none transition-[height] duration-300 md:h-[100dvh] md:rounded-none ${expanded ? "h-[100dvh]" : "h-[85dvh] rounded-t-2xl"}`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* 玻璃层 1：磨砂压暗（手机端实底不磨砂）；层 2：黑色镜面渐变 */}
-        <div className="glass-warp pointer-events-none absolute inset-0 hidden md:block" />
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-br from-[#1a1a19]/72 via-[#0c0c0b]/70 to-[#161613]/78" />
-        {/* 玻璃上缘高光 */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-px bg-gradient-to-r from-transparent via-white/25 to-transparent" />
-
-        {/* 头部整体（手机端作为抽屉拖拽把手区：按住上下拖动） */}
-        <div
-          className="relative z-20 shrink-0"
-          style={isMobile ? { touchAction: "none" } : undefined}
-          onPointerDown={(e) => {
-            if (!isMobile) return;
-            /* 按钮上按下时不启动拖拽，保证点击正常 */
-            if ((e.target as HTMLElement).closest("button, a")) return;
-            dragControls.start(e);
-          }}
-        >
-          {/* 手机端抽屉把手（朱红色；点一下也可在全屏/半屏间切换） */}
-          <div
-            className="flex w-full justify-center pb-1 pt-2.5 md:hidden"
-            onClick={() => setFullscreen((v) => !v)}
+        {mobile && (
+          <button
+            type="button"
+            aria-label={expanded ? "收起详情" : "展开详情"}
+            className="flex h-7 shrink-0 touch-none items-center justify-center"
+            onPointerDown={(e) => dragControls.start(e)}
+            onClick={() => setExpanded((value) => !value)}
           >
-            <span className="h-1.5 w-14 rounded-full bg-[color:var(--accent)]" />
-          </div>
-
-          {/* 顶栏（手机端白底红字，桌面端保持黑色玻璃） */}
-          <div className="flex items-center justify-between border-b border-black/10 bg-white px-5 py-3 md:border-white/10 md:bg-black/35 md:backdrop-blur-xl md:px-8 md:py-4">
-            <span className="eyebrow tnum text-[10px] text-[#141310]/55 md:text-inherit">
-              {String(index + 1).padStart(2, "0")} / {String(total).padStart(2, "0")}
-            </span>
-            <div className="flex items-center gap-6">
-              <button
-                onClick={onPrev}
-                className="eyebrow text-[10px] text-[color:var(--accent)] transition-colors md:text-[color:var(--muted)] md:hover:text-[color:var(--fg)]"
-                aria-label="Previous"
-              >
-                ← Prev
-              </button>
-              <button
-                onClick={onNext}
-                className="eyebrow text-[10px] text-[color:var(--accent)] transition-colors md:text-[color:var(--muted)] md:hover:text-[color:var(--fg)]"
-                aria-label="Next"
-              >
-                Next →
-              </button>
-              <button
-                onClick={onClose}
-                className="eyebrow text-[10px] text-[color:var(--accent)] md:text-[color:var(--fg)]"
-                aria-label="Close"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-
-          {/* 标题区：固定在顶部，不随图片滚动；手机端白底黑字（红字点缀）、压缩占位给图集让空间 */}
-          <div className="relative z-20 shrink-0 border-b border-black/10 bg-white px-5 py-4 md:border-white/10 md:bg-black/55 md:backdrop-blur-xl md:px-8 md:py-8">
-            <p className="eyebrow flex items-center gap-3 text-[10px] text-[color:var(--accent)]">
-              <span className="seal-line" />
-              {item.tag} · {item.year}
-            </p>
-            <h3 className="display mt-2.5 text-[1.4rem] leading-[1.2] text-[#141310] md:mt-4 md:text-[clamp(1.5rem,3.2vw,2.5rem)] md:leading-[1.15] md:text-[color:var(--fg)]">
-              {item.title}
-            </h3>
-            <p className="mt-2.5 line-clamp-2 whitespace-pre-line text-[0.8rem] leading-[1.75] text-[#141310]/70 md:mt-4 md:line-clamp-4 md:text-[0.88rem] md:text-[color:var(--fg)]/65">
-              {item.description}
-            </p>
-            {item.role && (
-              <p className="mt-2 text-[0.8rem] text-[#141310]/60 md:mt-3 md:text-sm md:text-[color:var(--muted)]">
-                <span className="eyebrow mr-3 text-[10px]">Role</span>
-                {item.role}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="relative z-10 flex-1 overflow-y-auto">
-          {/* 图集：公众号式纵向排布，图片之间零间距 */}
-          {gallery.length > 0 && (
-            <div className="flex flex-col bg-black/25">
-              {gallery.map((src, i) => (
-                <img
-                  key={i}
-                  src={src}
-                  alt={`${item.title} — ${i + 1}/${gallery.length}`}
-                  loading="lazy"
-                  draggable={false}
-                  className="block w-full select-none"
-                />
-              ))}
-            </div>
-          )}
-
-          {/* PDF */}
-          {item.pdf && (
-            <div className="border-b border-[color:var(--line)]">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[color:var(--line)] px-5 py-3 md:px-8">
-                <p className="eyebrow text-[10px]">PDF Document</p>
-                <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-2">
-                  {(item.pdfFiles && item.pdfFiles.length > 1
-                    ? item.pdfFiles
-                    : [{ url: item.pdf, name: "打开原文件" }]
-                  ).map((file) => (
-                    <a
-                      key={file.url}
-                      href={file.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex min-w-0 items-center gap-2 break-all text-xs text-[color:var(--accent)]"
-                    >
-                      <Download size={12} className="shrink-0" /> <span>{file.name}</span>
-                    </a>
-                  ))}
-                </div>
-              </div>
-              {item.pdfPages?.length ? (
-                <div className="bg-white">
-                  {item.pdfPages.map((page, index) => (
-                    <img
-                      key={page.url}
-                      src={page.url}
-                      width={page.width}
-                      height={page.height}
-                      loading={index === 0 ? "eager" : "lazy"}
-                      decoding="async"
-                      alt={`${item.title}，第 ${index + 1} 页`}
-                      className="block h-auto w-full"
-                    />
-                  ))}
-                </div>
-              ) : (
-                <Suspense fallback={<p role="status" className="p-6">正在加载 PDF…</p>}>
-                  <WorkPdf key={item.pdf} url={item.pdf} title={item.title} />
-                </Suspense>
-              )}
-            </div>
-          )}
-
-          {/* 描述与外链（标题已固定在顶部） */}
-          <div className="px-5 py-9 md:px-8 md:py-12">
-            <div className="rule mb-8" />
-
-            <p className="whitespace-pre-line text-[0.92rem] leading-[1.95] text-[color:var(--fg)]/80">
-              {item.description}
-            </p>
-
-            {item.link && (
-              <a
-                href={item.link}
-                target="_blank"
-                rel="noreferrer"
-                className="group mt-10 inline-flex items-center gap-3 border border-[color:var(--fg)] px-6 py-3 text-[11px] uppercase tracking-[0.25em] text-[color:var(--fg)] transition-colors duration-500 hover:bg-[color:var(--fg)] hover:text-[color:var(--bg)]"
-              >
-                Visit live
-                <ArrowUpRight size={13} />
-              </a>
-            )}
-          </div>
-        </div>
+            <span className="h-1 w-12 rounded-full bg-white/40" />
+          </button>
+        )}
+        <WorkContent key={props.index} {...props} />
       </motion.div>
     </motion.div>
+  );
+}
+
+function WorkContent({ item, index, total, onPrev, onNext, onClose }: ViewerProps) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const media = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [zoom, setZoom] = useState(100);
+  const [ratio, setRatio] = useState<number | null>(null);
+  const gallery = item.gallery?.length ? item.gallery : item.cover && !item.pdf ? [item.cover] : [];
+  const pageRatio = item.pdfPages?.reduce((smallest, page) =>
+    page.width && page.height ? Math.min(smallest, page.width / page.height) : smallest, Infinity
+  );
+  const aspect = ratio ?? pageRatio ?? Infinity;
+  const fit = Math.min(size.width, size.height * Math.max(0.45, aspect));
+  const width = fit * zoom / 100;
+  const anchor = useRef<{ x: number; y: number } | null>(null);
+  const pan = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const view = viewport.current!;
+    const measure = () => setSize({ width: view.clientWidth, height: view.clientHeight });
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(view);
+    return () => observer.disconnect();
+  }, []);
+
+  function changeZoom(value: number) {
+    const view = viewport.current!;
+    const content = media.current!;
+    const next = Math.max(40, Math.min(300, value));
+    if (next === zoom) return;
+    // 保持视口中心对应的画面位置。顶部缩放时仍从第一页开始。
+    anchor.current = {
+      x: content.offsetWidth > view.clientWidth ? (view.scrollLeft + view.clientWidth / 2) / content.offsetWidth : 0.5,
+      y: view.scrollTop > 1 ? (view.scrollTop + view.clientHeight / 2) / content.offsetWidth : 0,
+    };
+    setZoom(next);
+  }
+
+  useLayoutEffect(() => {
+    const view = viewport.current!;
+    if (!anchor.current) return;
+    view.scrollLeft = anchor.current.x * width - view.clientWidth / 2;
+    view.scrollTop = Math.max(0, anchor.current.y * width - view.clientHeight / 2);
+    anchor.current = null;
+  }, [width, zoom]);
+
+  const files = item.pdfFiles?.length ? item.pdfFiles : item.pdf ? [{ url: item.pdf, name: "打开原文件" }] : [];
+  const control = "inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full hover:bg-white/10 focus-visible:outline focus-visible:outline-white disabled:opacity-30";
+  return (
+    <>
+      <header className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-b border-white/10 bg-[#191918] px-3 pb-2 md:grid-cols-[1fr_auto_1fr] md:px-6 md:py-3">
+        <div className="min-w-0">
+          <h3 title={item.title} className="truncate text-base font-medium md:text-lg">{item.title}</h3>
+          <p className="truncate text-xs text-white/55">{[item.tag, item.year].filter(Boolean).join(" · ")}</p>
+        </div>
+        <div className="col-span-2 row-start-2 flex items-center justify-center gap-1 md:col-span-1 md:col-start-2 md:row-start-1">
+          <button type="button" className={control} aria-label="缩小" disabled={zoom <= 40} onClick={() => changeZoom(zoom - 10)}><Minus size={16} /></button>
+          <input type="range" min={40} max={300} step={5} value={zoom} aria-label="作品缩放" aria-valuetext={zoom + "%"}
+            className="h-9 min-w-0 flex-1 accent-white md:w-36" onChange={(e) => changeZoom(Number(e.target.value))} />
+          <button type="button" className={control} aria-label="放大" disabled={zoom >= 300} onClick={() => changeZoom(zoom + 10)}><Plus size={16} /></button>
+          <output className="w-11 text-center text-xs tabular-nums">{zoom}%</output>
+          <button type="button" onClick={() => changeZoom(100)} className="flex h-9 shrink-0 items-center gap-1.5 rounded px-2 text-xs text-white/80 hover:bg-white/10" title="恢复自适应大小">
+            <Maximize size={14} /> 适应
+          </button>
+        </div>
+        <div className="flex items-center justify-end">
+          {total > 1 && <>
+            <button type="button" onClick={onPrev} className={control} aria-label="上一件作品"><ChevronLeft size={19} /></button>
+            <span className="text-xs tabular-nums text-white/65">{index + 1} / {total}</span>
+            <button type="button" onClick={onNext} className={control} aria-label="下一件作品"><ChevronRight size={19} /></button>
+          </>}
+          <button type="button" onClick={onClose} className={control + " md:ml-3"} aria-label="关闭作品"><X size={20} /></button>
+        </div>
+      </header>
+      <div
+        ref={viewport}
+        tabIndex={0}
+        role="region"
+        aria-label="作品内容"
+        className="min-h-0 flex-1 overflow-auto overscroll-contain bg-[#10100f] [overflow-anchor:none] focus-visible:outline-none"
+        onPointerDown={(e) => {
+          const view = e.currentTarget;
+          if (e.pointerType !== "mouse" || e.button !== 0 || width <= view.clientWidth ||
+            !(e.target instanceof HTMLElement) || !e.target.closest("img, canvas")) return;
+          e.preventDefault();
+          view.setPointerCapture(e.pointerId);
+          pan.current = { x: e.clientX, y: e.clientY, left: view.scrollLeft, top: view.scrollTop };
+        }}
+        onPointerMove={(e) => {
+          if (!pan.current || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          e.currentTarget.scrollLeft = pan.current.left + pan.current.x - e.clientX;
+          e.currentTarget.scrollTop = pan.current.top + pan.current.y - e.clientY;
+        }}
+        onLostPointerCapture={() => { pan.current = null; }}
+      >
+        <div ref={media} className="mx-auto" style={{ width: width || "100%" }}>
+          {gallery.map((src, i) => (
+            <img key={src + i} src={src} alt={`${item.title} — ${i + 1}/${gallery.length}`}
+              loading={i === 0 ? "eager" : "lazy"} draggable={false}
+              onLoad={i === 0 ? (e) => setRatio(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight) : undefined}
+              className="block h-auto w-full select-none" />
+          ))}
+          {item.pdfPages?.length ? item.pdfPages.map((page, i) => (
+            <img key={page.url} src={page.url} width={page.width} height={page.height}
+              loading={i === 0 ? "eager" : "lazy"} decoding="async" draggable={false}
+              alt={`${item.title}，第 ${i + 1} 页`} className="block h-auto w-full select-none bg-white" />
+          )) : item.pdf && (
+            <Suspense fallback={<p role="status" className="p-6">正在加载 PDF…</p>}>
+              <WorkPdf url={item.pdf} title={item.title} onAspectRatio={gallery.length ? undefined : setRatio} />
+            </Suspense>
+          )}
+        </div>
+        <div className="sticky left-0 mx-auto max-w-3xl space-y-4 px-5 py-8 text-sm text-white/75 md:py-12">
+          {item.description && <p className="whitespace-pre-line leading-relaxed">{item.description}</p>}
+          {item.role && <p>职责 · {item.role}</p>}
+          {files.map((file) => (
+            <a key={file.url} href={file.url} target="_blank" rel="noreferrer"
+              className="flex items-center gap-2 break-all hover:text-white">
+              <Download size={15} className="shrink-0" /> {files.length > 1 ? file.name : "打开原文件"}
+            </a>
+          ))}
+          {item.link && <a href={item.link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 hover:text-white">
+            访问项目 <ArrowUpRight size={15} />
+          </a>}
+        </div>
+      </div>
+    </>
   );
 }

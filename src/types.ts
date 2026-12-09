@@ -42,11 +42,21 @@ export interface WorkPdfFile {
   name: string;
 }
 
+/** 裁剪区域相对于原始页面的坐标，均为 0 到 1 的比例。 */
+export interface PdfCover {
+  url: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface WorkItem {
   title: string;
   year: string;
   tag: string;
   cover?: string;
+  pdfCover?: PdfCover | null;
   gallery?: string[];
   pdf?: string;
   pdfFiles?: WorkPdfFile[];

@@ -29,7 +29,8 @@ import {
 import { useConfig, useConfigActions } from "../lib/useConfig";
 import { defaultConfig } from "../data/config";
 import type { PdfPreviewPage, SiteConfig, WorkItem, WorkPdfFile } from "../types";
-import { ImageCropper } from "../components/ImageCropper";
+import { ImageCropper, type CropJob } from "../components/ImageCropper";
+import { WorkCover } from "../components/WorkCover";
 import { uploadImage, uploadPdf, MAX_IMAGE_BYTES, MAX_PDF_MB } from "../lib/storage";
 
 const THEMES = [
@@ -105,10 +106,7 @@ export default function Admin() {
   const [dragWork, setDragWork] = useState<number | null>(null);
   const [dragOverWork, setDragOverWork] = useState<number | null>(null);
   /** 待裁剪的文件及其用途 */
-  const [cropJob, setCropJob] = useState<{
-    file: File;
-    apply: (f: File) => void;
-  } | null>(null);
+  const [cropJob, setCropJob] = useState<CropJob | null>(null);
 
   useEffect(() => {
     setDraft(cfg);
@@ -306,15 +304,23 @@ export default function Admin() {
   };
 
   /** 打开裁剪窗口（选择图片 → 裁剪 → 上传） */
-  const openCropper = (file: File, apply: (f: File) => void) => {
+  const openCropper = (file: File, apply: (f: File) => void, workCover = false) => {
     if (file.size > MAX_IMAGE_BYTES) {
       alert(
         `图片 ${(file.size / 1024 / 1024).toFixed(1)}MB 超过 3MB 上限，请压缩后再上传。`
       );
       return;
     }
-    setCropJob({ file, apply });
+    setCropJob({ file, workCover, onConfirm: (cropped) => {
+      apply(cropped);
+      setCropJob(null);
+    } });
   };
+
+  const cropWorkCover = (index: number, file: File) =>
+    openCropper(file, (cropped) => startUpload(`cover-${index}`, cropped, (url) =>
+      updateWork(index, "cover", url)
+    ), true);
 
   /** 上传进度条（内联小组件） */
   const progressBar = (key: string) => {
@@ -813,7 +819,7 @@ export default function Admin() {
           {tab === "works" && (
             <Card title={`作品库 · 当前 ${draft.works.items.length} 件`} icon={ImageIcon}>
               <p className="text-xs text-white/50 -mt-2">
-                点击「添加作品」可无限新增。主页所有作品以等大卡片排列，鼠标滑过显示简介，点击弹出案例详情（图集可左右翻页、PDF 可在弹窗内直接阅读）。按住每行左侧 ⋮⋮ 把手可上下拖动调整顺序（首页同步此顺序），点行展开编辑。
+                拖动左侧把手调整首页顺序。展开作品可编辑内容、上传封面，或从 PDF 长图中选择一页裁剪为 16:9 封面。
               </p>
 
               <div className="space-y-4">
@@ -821,6 +827,8 @@ export default function Admin() {
                   const open = !!openWorks[i];
                   const queuedFiles = pdfQueue?.index === i ? pdfQueue.files : [];
                   const pdfBusy = `pdf-${i}` in uploading;
+                  const cover = w.pdfCover?.url || w.cover || w.gallery?.[0] || w.pdfPages?.[0]?.url;
+                  const coverBusy = `cover-${i}` in uploading;
                   return (
                   <div
                     key={i}
@@ -984,50 +992,44 @@ export default function Admin() {
                       </Field>
                     </div>
 
-                    <Field label="封面图 URL / Cover（点击按钮上传，或把图片拖到下面方框里）">
+                    <Field label="作品封面 · 16:9">
                       <DropZone
-                        onFiles={(fs) =>
-                          openCropper(fs[0], (cropped) =>
-                            startUpload(`cover-${i}`, cropped, (url) =>
-                              updateWork(i, "cover", url)
-                            )
-                          )
-                        }
+                        onFiles={(fs) => { if (!coverBusy) cropWorkCover(i, fs[0]); }}
                         hint="松开 → 裁剪并设为封面"
                       >
                         <div className="flex gap-2">
                           <Input
                             value={w.cover || ""}
                             onChange={(v) => updateWork(i, "cover", v)}
-                            placeholder="https://... 或点击右侧按钮本机上传"
+                            disabled={coverBusy}
+                            placeholder={w.pdfCover ? "已用 PDF 裁剪封面，可粘贴图片地址替换" : "图片地址，或拖入图片"}
                           />
                           <label className="flex items-center gap-1 px-3 py-2 border border-white/20 text-[10px] uppercase tracking-[0.2em] cursor-pointer hover:bg-white/5 shrink-0">
                             <Upload size={12} /> 上传并裁剪
                             <input
                               type="file"
                               accept="image/*"
+                              disabled={coverBusy}
                               className="hidden"
                               onChange={(e) => {
                                 const f = e.target.files?.[0];
                                 if (!f) return;
                                 e.target.value = "";
-                                openCropper(f, (cropped) =>
-                                  startUpload(`cover-${i}`, cropped, (url) =>
-                                    updateWork(i, "cover", url)
-                                  )
-                                );
+                                cropWorkCover(i, f);
                               }}
                             />
                           </label>
                         </div>
                         {progressBar(`cover-${i}`)}
-                        {w.cover && (
-                          <div className="mt-2 h-24 w-32 border border-white/10 overflow-hidden bg-black/30">
-                            <img
-                              src={w.cover}
-                              alt=""
-                              className="h-full w-full object-cover"
-                            />
+                        {cover && (
+                          <div className="mt-3 flex flex-wrap items-end gap-3">
+                            <div className="relative aspect-video w-56 max-w-full overflow-hidden bg-black/30">
+                              <WorkCover item={w} src={cover} />
+                            </div>
+                            {(w.cover || w.pdfCover) && (
+                              <button type="button" disabled={coverBusy} className="py-2 text-xs text-white/70 hover:text-white"
+                                onClick={() => updateWork(i, "cover", "")}>恢复自动封面</button>
+                            )}
                           </div>
                         )}
                       </DropZone>
@@ -1184,8 +1186,33 @@ export default function Admin() {
                               <Trash2 size={10} /> 清除
                             </button>
                           </div>
-                          {w.pdfPages?.[0] ? (
-                            <img src={w.pdfPages[0].url} alt="长图首页" className="block max-h-48 w-full object-contain" />
+                          {w.pdfPages?.length ? (
+                            <details className="p-3">
+                              <summary className="cursor-pointer py-2 text-sm text-white/90">
+                                从长图选页并裁剪封面
+                              </summary>
+                              <div className="mt-3 grid max-h-80 grid-cols-2 gap-3 overflow-y-auto overscroll-contain sm:grid-cols-4 lg:grid-cols-5">
+                                {w.pdfPages.map((page, pageIndex) => {
+                                  const selected = w.pdfCover?.url === page.url;
+                                  return (
+                                    <button type="button" key={page.url} disabled={pdfBusy || coverBusy}
+                                      aria-label={`裁剪第 ${pageIndex + 1} 页为封面`}
+                                      className={`border p-1 text-xs disabled:opacity-50 ${selected ? "border-white" : "border-white/15 hover:border-white/60"}`}
+                                      onClick={() => setCropJob({
+                                        pageUrl: page.url,
+                                        initial: selected ? w.pdfCover! : undefined,
+                                        onSelect: (pdfCover) => {
+                                          patchWork(i, { cover: "", pdfCover });
+                                          setCropJob(null);
+                                        },
+                                      })}>
+                                      <img loading="lazy" src={page.url} alt="" className="h-28 w-full object-contain" />
+                                      <span className="block py-2">第 {pageIndex + 1} 页{selected && " · 封面"}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </details>
                           ) : (
                             <button
                               type="button"
@@ -1529,11 +1556,7 @@ export default function Admin() {
       {/* 图片裁剪预览窗口 */}
       {cropJob && (
         <ImageCropper
-          file={cropJob.file}
-          onConfirm={(f) => {
-            cropJob.apply(f);
-            setCropJob(null);
-          }}
+          {...cropJob}
           onCancel={() => setCropJob(null)}
         />
       )}
@@ -1545,6 +1568,9 @@ export default function Admin() {
   }
 
   function patchWork(idx: number, patch: Partial<WorkItem>) {
+    if (("pdf" in patch || "cover" in patch) && !("pdfCover" in patch)) {
+      patch = { ...patch, pdfCover: null };
+    }
     setDraft((current) => ({
       ...current,
       works: {

@@ -6,10 +6,12 @@ export default function WorkPdf({
   url,
   title,
   cover = false,
+  onAspectRatio,
 }: {
   url: string;
   title: string;
   cover?: boolean;
+  onAspectRatio?: (ratio: number) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -57,6 +59,7 @@ export default function WorkPdf({
       const context = element.getContext("2d");
       if (!context) throw new Error("Canvas unavailable");
       const original = page.getViewport({ scale: 1 });
+      onAspectRatio?.(original.width / original.height);
       const maxEdge = cover ? 1000 : 1800;
       const viewport = page.getViewport({ scale: maxEdge / Math.max(original.width, original.height) });
       element.width = Math.ceil(viewport.width);
@@ -71,11 +74,11 @@ export default function WorkPdf({
       active = false;
       renderTask?.cancel();
     };
-  }, [pdf, pageNumber, cover]);
+  }, [pdf, pageNumber, cover, onAspectRatio]);
 
   const ready = !error && renderedPage === pageNumber;
   return (
-    <div ref={root} className={cover ? "" : "bg-[color:var(--bg)] p-4"}>
+    <div ref={root} className={cover ? "h-full" : "bg-[color:var(--bg)]"}>
       {!ready && (
         <div role={cover ? undefined : "status"} className={cover
           ? "grid aspect-video place-items-center bg-[color:var(--bg)] text-xs"
@@ -87,7 +90,7 @@ export default function WorkPdf({
         ref={canvas}
         role="img"
         aria-label={cover ? `${title} PDF 封面` : `${title}第 ${pageNumber} 页`}
-        className={ready ? (cover ? "block w-full" : "mx-auto block h-auto max-w-full") : "hidden"}
+        className={ready ? (cover ? "block h-full w-full object-cover" : "block h-auto w-full") : "hidden"}
       />
       {!cover && !error && pdf && pdf.numPages > 1 && (
         <div className="mt-4 flex items-center justify-center gap-4 text-xs">
