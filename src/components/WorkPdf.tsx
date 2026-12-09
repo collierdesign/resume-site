@@ -78,7 +78,7 @@ export default function WorkPdf({
 
   const ready = !error && renderedPage === pageNumber;
   return (
-    <div ref={root} className={cover ? "h-full" : "bg-[color:var(--bg)]"}>
+    <div ref={root} className={cover ? undefined : "bg-[color:var(--bg)]"}>
       {!ready && (
         <div role={cover ? undefined : "status"} className={cover
           ? "grid aspect-video place-items-center bg-[color:var(--bg)] text-xs"
@@ -90,7 +90,7 @@ export default function WorkPdf({
         ref={canvas}
         role="img"
         aria-label={cover ? `${title} PDF 封面` : `${title}第 ${pageNumber} 页`}
-        className={ready ? (cover ? "block h-full w-full object-cover" : "block h-auto w-full") : "hidden"}
+        className={ready ? "block h-auto w-full" : "hidden"}
       />
       {!cover && !error && pdf && pdf.numPages > 1 && (
         <div className="mt-4 flex items-center justify-center gap-4 text-xs">

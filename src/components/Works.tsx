@@ -10,14 +10,64 @@ const WorkPdf = lazy(() => import("./WorkPdf"));
 
 const W = { "--w-from": 400, "--w-to": 700 } as React.CSSProperties;
 
-/** 折叠阈值：超过该数量显示"查看更多" */
-const COLLAPSE_AT = 6;
+/** 每次加载一批作品，保留后台排序。 */
+const WORK_BATCH_SIZE = 6;
 
 export function Works() {
   const cfg = useConfig();
   const works: WorkItem[] = cfg.works.items || [];
   const [active, setActive] = useState<number | null>(null);
-  const [expanded, setExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(WORK_BATCH_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
+  const hasMore = visibleCount < works.length;
+  const gridRef = useRef<HTMLDivElement>(null);
+  const renderedCount = Math.min(visibleCount, works.length);
+
+  useLayoutEffect(() => {
+    const grid = gridRef.current;
+    if (!grid) return;
+
+    const cards = Array.from(grid.children) as HTMLElement[];
+    const layout = () => {
+      const style = getComputedStyle(grid);
+      const columns = Number(style.getPropertyValue("--work-columns"));
+      const columnGap = parseFloat(style.columnGap);
+      const rowGap = parseFloat(style.rowGap);
+      const width = (grid.clientWidth - columnGap * (columns - 1)) / columns;
+      const bottoms = Array<number>(columns).fill(0);
+
+      for (const card of cards) card.style.width = `${width}px`;
+      for (const card of cards) {
+        const top = Math.min(...bottoms);
+        const column = bottoms.indexOf(top);
+        card.style.top = `${top}px`;
+        card.style.left = `${column * (width + columnGap)}px`;
+        bottoms[column] = top + card.offsetHeight + rowGap;
+      }
+
+      grid.style.height = `${Math.max(0, ...bottoms) - rowGap}px`;
+    };
+
+    layout();
+    const observer = new ResizeObserver(layout);
+    observer.observe(grid);
+    for (const card of cards) observer.observe(card);
+    return () => observer.disconnect();
+  }, [renderedCount]);
+
+  useEffect(() => {
+    const target = loadMoreRef.current;
+    if (!hasMore || !target) return;
+
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      setVisibleCount((count) => count + WORK_BATCH_SIZE);
+    }, { rootMargin: "0px 0px 400px 0px" });
+
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, [hasMore, visibleCount]);
 
   function openWork(index: number) {
     window.history.pushState({ ...window.history.state, workModal: true }, "");
@@ -32,13 +82,7 @@ export function Works() {
 
   if (works.length === 0) return null;
 
-  /* 超过 6 个时默认折叠，点"查看更多"展开全部 */
-  const list =
-    expanded || works.length <= COLLAPSE_AT ? works : works.slice(0, COLLAPSE_AT);
-
-  /* 奇偶分列 → 右列整体下沉，任何断点下都是两列错位 */
-  const leftCol = list.filter((_, i) => i % 2 === 0);
-  const rightCol = list.filter((_, i) => i % 2 === 1);
+  const list = works.slice(0, visibleCount);
 
   return (
     <section id="works" className="section-pad relative overflow-hidden">
@@ -66,68 +110,17 @@ export function Works() {
           </Reveal>
         </div>
 
-        {/* 移动端：单列大图（顺序排列） */}
-        <div className="mt-14 flex flex-col gap-14 md:hidden">
-          {list.map((w, i) => (
-            <WorkCard
-              key={`M-${i}`}
-              item={w}
-              index={i}
-              onOpen={() => openWork(i)}
-            />
+        <div
+          ref={gridRef}
+          className="relative mt-14 gap-x-6 gap-y-10 [--work-columns:1] sm:[--work-columns:2] md:mt-20 lg:[--work-columns:3]"
+        >
+          {list.map((item, index) => (
+            <div key={index} className="absolute flow-root">
+              <WorkCard item={item} index={index} onOpen={() => openWork(index)} />
+            </div>
           ))}
         </div>
-
-        {/* 桌面端：两列错位排布，右列下沉 */}
-        <div className="hidden md:mt-20 md:grid md:grid-cols-2 md:gap-x-10 lg:gap-x-14">
-          <div className="flex flex-col gap-24">
-            {leftCol.map((w, i) => (
-              <WorkCard
-                key={`L-${i}`}
-                item={w}
-                index={i * 2}
-                onOpen={() => openWork(i * 2)}
-              />
-            ))}
-          </div>
-          <div className="flex flex-col gap-24 md:pt-36 lg:pt-44">
-            {rightCol.map((w, i) => (
-              <WorkCard
-                key={`R-${i}`}
-                item={w}
-                index={i * 2 + 1}
-                onOpen={() => openWork(i * 2 + 1)}
-              />
-            ))}
-          </div>
-        </div>
-
-        {/* 超过阈值时的 展开/收起 */}
-        {works.length > COLLAPSE_AT && (
-          <div className="mt-16 flex flex-col items-center gap-3 md:mt-24">
-            <button
-              onClick={() => {
-                setExpanded((v) => !v);
-                if (expanded) {
-                  // 收起后滚回作品区顶部，避免停留在空白处
-                  document
-                    .getElementById("works")
-                    ?.scrollIntoView({ behavior: "smooth" });
-                }
-              }}
-              className="eyebrow group/btn flex items-center gap-3 border border-[color:var(--fg)]/40 px-8 py-4 text-[10px] text-[color:var(--fg)] transition-colors duration-500 hover:border-[color:var(--fg)] hover:bg-[color:var(--fg)] hover:text-[color:var(--bg)]"
-            >
-              {expanded
-                ? "收起 · Show Less"
-                : `查看更多 · View More（${works.length - COLLAPSE_AT}）`}
-            </button>
-            {!expanded && (
-              <span className="eyebrow tnum text-[9px] text-[color:var(--muted)]">
-                {String(works.length).padStart(2, "0")} Projects in total
-              </span>
-            )}
-          </div>
-        )}
+        {hasMore && <div ref={loadMoreRef} className="h-px" aria-hidden="true" />}
       </div>
 
       <AnimatePresence>
@@ -208,7 +201,7 @@ function WorkCard({
     >
       <div
         ref={coverRef}
-        className="relative aspect-video w-full overflow-hidden ring-1 ring-inset ring-[color:var(--line)]"
+        className="relative w-full overflow-hidden ring-1 ring-inset ring-[color:var(--line)]"
       >
         {cover ? (
           <WorkCover

@@ -317,10 +317,8 @@ export default function Admin() {
     } });
   };
 
-  const cropWorkCover = (index: number, file: File) =>
-    openCropper(file, (cropped) => startUpload(`cover-${index}`, cropped, (url) =>
-      updateWork(index, "cover", url)
-    ), true);
+  const uploadWorkCover = (index: number, file: File) =>
+    startUpload(`cover-${index}`, file, (url) => updateWork(index, "cover", url));
 
   /** 上传进度条（内联小组件） */
   const progressBar = (key: string) => {
@@ -992,10 +990,10 @@ export default function Admin() {
                       </Field>
                     </div>
 
-                    <Field label="作品封面 · 16:9">
+                    <Field label="作品封面">
                       <DropZone
-                        onFiles={(fs) => { if (!coverBusy) cropWorkCover(i, fs[0]); }}
-                        hint="松开 → 裁剪并设为封面"
+                        onFiles={(fs) => { if (!coverBusy) uploadWorkCover(i, fs[0]); }}
+                        hint="松开 → 上传并设为封面"
                       >
                         <div className="flex gap-2">
                           <Input
@@ -1005,7 +1003,7 @@ export default function Admin() {
                             placeholder={w.pdfCover ? "已用 PDF 裁剪封面，可粘贴图片地址替换" : "图片地址，或拖入图片"}
                           />
                           <label className="flex items-center gap-1 px-3 py-2 border border-white/20 text-[10px] uppercase tracking-[0.2em] cursor-pointer hover:bg-white/5 shrink-0">
-                            <Upload size={12} /> 上传并裁剪
+                            <Upload size={12} /> 上传原图
                             <input
                               type="file"
                               accept="image/*"
@@ -1015,7 +1013,7 @@ export default function Admin() {
                                 const f = e.target.files?.[0];
                                 if (!f) return;
                                 e.target.value = "";
-                                cropWorkCover(i, f);
+                                uploadWorkCover(i, f);
                               }}
                             />
                           </label>
@@ -1023,7 +1021,7 @@ export default function Admin() {
                         {progressBar(`cover-${i}`)}
                         {cover && (
                           <div className="mt-3 flex flex-wrap items-end gap-3">
-                            <div className="relative aspect-video w-56 max-w-full overflow-hidden bg-black/30">
+                            <div className="relative w-56 max-w-full overflow-hidden bg-black/30">
                               <WorkCover item={w} src={cover} />
                             </div>
                             {(w.cover || w.pdfCover) && (
